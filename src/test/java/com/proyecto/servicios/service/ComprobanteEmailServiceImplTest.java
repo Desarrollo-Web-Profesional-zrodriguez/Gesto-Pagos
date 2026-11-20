@@ -254,4 +254,30 @@ class ComprobanteEmailServiceImplTest {
         assertFalse(html.contains("validationCompleted"));
         assertTrue(html.contains("Origen de conexi"));
     }
+
+    @Test
+    @DisplayName("Producto PIN / Entretenimiento (Amazon) no muestra el telefono comodin #1111111111 en el comprobante")
+    void testGenerarHtmlComprobante_PinSinTelefonoReal_OcultaComodin() {
+        ComprobantePagoEmailDto dto = ComprobantePagoEmailDto.builder()
+                .destinatarioEmail("cliente@example.com")
+                .servicio("Amazon")
+                .producto("Amazon $100")
+                .numAutorizacion("987308176")
+                .upc("UPC1234567")
+                .numCuenta("8324433882001296")
+                .telefono("#1111111111")
+                .referencia("#1111111111")
+                .pin("SIM-37CD-S3J4-XBXK")
+                .montoPagado(new BigDecimal("100.00"))
+                .tipoFront(1)
+                .build();
+
+        String html = comprobanteEmailService.generarHtmlComprobante(dto);
+
+        assertNotNull(html);
+        assertTrue(html.contains("SIM-37CD-S3J4-XBXK"));
+        assertFalse(html.contains("#1111111111"));
+        assertFalse(html.contains("1111111111"));
+        assertFalse(html.contains("Numero de Telefono:"));
+    }
 }

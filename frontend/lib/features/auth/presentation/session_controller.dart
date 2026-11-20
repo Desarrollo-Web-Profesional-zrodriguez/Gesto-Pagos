@@ -165,8 +165,10 @@ class SessionController extends Notifier<SessionState> {
         username: finalUsername,
         nombreCliente: cliente?.nombreCompleto ??
             (finalUsername.isNotEmpty ? finalUsername : 'Cliente'),
-        biometriaFacialActiva: cliente?.biometriaFacialActiva ?? false,
-        totpActivo: cliente?.totpActivo ?? false,
+        biometriaFacialActiva: cliente?.biometriaFacialActiva ??
+            detalle.biometriaFacialActiva ??
+            false,
+        totpActivo: cliente?.totpActivo ?? detalle.totpActivo ?? false,
       );
 
       final ttlSeconds = loginResp.minutosInactividadMaximos * 60;

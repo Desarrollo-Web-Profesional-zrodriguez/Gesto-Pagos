@@ -1,6 +1,7 @@
 package com.proyecto.servicios.service.cliente.impl;
 
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -185,12 +186,14 @@ public class AuthServiceImpl implements AuthService {
                 curp = usuario.getCliente().getCurp().trim();
             }
         }
-        return Map.of(
-                "valida", true,
-                "username", usernameActual,
-                "curp", curp,
-                "mensaje", "Sesion valida y activa. Inactividad reseteada a 5 minutos."
-        );
+        Map<String, Object> detalle = new LinkedHashMap<>();
+        detalle.put("valida", true);
+        detalle.put("username", usernameActual);
+        detalle.put("curp", curp);
+        detalle.put("biometriaFacialActiva", tieneBiometriaRegistrada(usuario));
+        detalle.put("totpActivo", tieneTotpActivo(usuario));
+        detalle.put("mensaje", "Sesion valida y activa. Inactividad reseteada a 5 minutos.");
+        return detalle;
     }
 
     @Override
@@ -214,10 +217,10 @@ public class AuthServiceImpl implements AuthService {
             usuario.setBiometricoFacialEmbedding(null);
             usuarioLoginRepository.save(usuario);
             log.info("[Auth]: Reconocimiento facial desactivado para usuario: {}", usuario.getUsername());
-            return Map.of(
-                    "biometriaFacialActiva", false,
-                    "mensaje", "Reconocimiento facial desactivado en tu cuenta."
-            );
+            Map<String, Object> respEliminar = new LinkedHashMap<>();
+            respEliminar.put("biometriaFacialActiva", false);
+            respEliminar.put("mensaje", "Reconocimiento facial desactivado en tu cuenta.");
+            return respEliminar;
         }
 
         String embedding = request.getBiometricoFacialEmbedding();
@@ -229,10 +232,10 @@ public class AuthServiceImpl implements AuthService {
         usuario.setBiometricoFacialEmbedding(embedding.trim());
         usuarioLoginRepository.save(usuario);
         log.info("[Auth]: Reconocimiento facial configurado exitosamente para usuario: {}", usuario.getUsername());
-        return Map.of(
-                "biometriaFacialActiva", true,
-                "mensaje", "Reconocimiento facial activado correctamente en tu cuenta."
-        );
+        Map<String, Object> respActivar = new LinkedHashMap<>();
+        respActivar.put("biometriaFacialActiva", true);
+        respActivar.put("mensaje", "Reconocimiento facial activado correctamente en tu cuenta.");
+        return respActivar;
     }
 
     @Override
@@ -240,10 +243,14 @@ public class AuthServiceImpl implements AuthService {
     public Map<String, Object> consultarEstadoBiometria(String tokenSesion) {
         SesionLogin sesion = obtenerSesionActivaRenovada(tokenSesion);
         UsuarioLogin usuario = sesion.getUsuario();
-        return Map.of(
-                "biometriaFacialActiva", tieneBiometriaRegistrada(usuario),
-                "username", usuario != null ? usuario.getUsername() : ""
-        );
+        boolean activa = tieneBiometriaRegistrada(usuario);
+        Map<String, Object> estado = new LinkedHashMap<>();
+        estado.put("biometriaFacialActiva", activa);
+        estado.put("username", usuario != null && usuario.getUsername() != null ? usuario.getUsername() : "");
+        estado.put("mensaje", activa
+                ? "Reconocimiento facial activo en tu cuenta."
+                : "Reconocimiento facial no configurado en tu cuenta.");
+        return estado;
     }
 
     private SesionLogin obtenerSesionActivaRenovada(String tokenSesion) {

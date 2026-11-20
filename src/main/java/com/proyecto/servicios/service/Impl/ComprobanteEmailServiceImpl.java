@@ -524,21 +524,35 @@ public class ComprobanteEmailServiceImpl implements ComprobanteEmailService {
                 : null;
     }
 
+    private static boolean esValorComodinInterno(String valor) {
+        if (valor == null) {
+            return true;
+        }
+        String v = valor.trim();
+        return v.isEmpty()
+                || "0".equals(v)
+                || "#1111111111".equals(v)
+                || "1111111111".equals(v);
+    }
+
     private String construirFilasIdentificador(ComprobantePagoEmailDto dto, boolean esTelefonico) {
         StringBuilder filas = new StringBuilder();
-        String tel = EmailTemplateBuilder.escapeHtml(dto.getTelefono() != null ? dto.getTelefono() : "No especificado");
-        String ref = EmailTemplateBuilder.escapeHtml(dto.getReferencia() != null ? dto.getReferencia() : "No especificada");
+        boolean tieneTelReal = !esValorComodinInterno(dto.getTelefono());
+        boolean tieneRefReal = !esValorComodinInterno(dto.getReferencia());
+        String tel = EmailTemplateBuilder.escapeHtml(tieneTelReal ? dto.getTelefono().trim() : "");
+        String ref = EmailTemplateBuilder.escapeHtml(tieneRefReal ? dto.getReferencia().trim() : "");
 
         if (esTelefonico) {
-            filas.append("""
-                <tr>
-                    <td style="padding:10px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Numero de Telefono:</td>
-                    <td style="padding:10px 0;color:#0f172a;font-size:13px;font-family:'Courier New',Courier,monospace;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">%s</td>
-                </tr>
-            """.formatted(tel));
+            if (tieneTelReal) {
+                filas.append("""
+                    <tr>
+                        <td style="padding:10px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Numero de Telefono:</td>
+                        <td style="padding:10px 0;color:#0f172a;font-size:13px;font-family:'Courier New',Courier,monospace;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">%s</td>
+                    </tr>
+                """.formatted(tel));
+            }
 
-            if (dto.getReferencia() != null && !dto.getReferencia().trim().isEmpty()
-                    && !dto.getReferencia().equals(dto.getTelefono()) && !"0".equals(dto.getReferencia())) {
+            if (tieneRefReal && (!tieneTelReal || !dto.getReferencia().trim().equals(dto.getTelefono().trim()))) {
                 filas.append("""
                     <tr>
                         <td style="padding:10px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Folio / Referencia:</td>
@@ -547,14 +561,16 @@ public class ComprobanteEmailServiceImpl implements ComprobanteEmailService {
                 """.formatted(ref));
             }
         } else {
-            filas.append("""
-                <tr>
-                    <td style="padding:10px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Referencia de Pago:</td>
-                    <td style="padding:10px 0;color:#0f172a;font-size:13px;font-family:'Courier New',Courier,monospace;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">%s</td>
-                </tr>
-            """.formatted(ref));
+            if (tieneRefReal) {
+                filas.append("""
+                    <tr>
+                        <td style="padding:10px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Referencia de Pago:</td>
+                        <td style="padding:10px 0;color:#0f172a;font-size:13px;font-family:'Courier New',Courier,monospace;font-weight:700;text-align:right;border-bottom:1px solid #f1f5f9;">%s</td>
+                    </tr>
+                """.formatted(ref));
+            }
 
-            if (dto.getTelefono() != null && !dto.getTelefono().trim().isEmpty() && !"0".equals(dto.getTelefono())) {
+            if (tieneTelReal) {
                 filas.append("""
                     <tr>
                         <td style="padding:10px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Telefono Asociado:</td>

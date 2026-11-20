@@ -1113,16 +1113,17 @@ class _RecentActivityCard extends StatelessWidget {
               itemBuilder: (_, idx) {
                 final tx = items[idx];
                 final title = tx.producto ?? tx.servicio ?? 'Pago de servicio';
-                final refOrTel = tx.referencia.isNotEmpty
-                    ? tx.referencia
-                    : (tx.telefono.isNotEmpty ? tx.telefono : 'Sin referencia');
+                final refClean = limpiarIdentificadorComodin(tx.referencia);
+                final telClean = limpiarIdentificadorComodin(tx.telefono);
+                final refOrTel =
+                    refClean.isNotEmpty ? refClean : telClean;
                 return Padding(
                   padding: const EdgeInsets.symmetric(vertical: 10),
                   child: Row(
                     children: [
                       ServiceLogo(
                         urlLogo: tx.urlLogo,
-                        tipoFront: tx.referencia.isNotEmpty ? 2 : 1,
+                        tipoFront: refClean.isNotEmpty ? 2 : 1,
                         size: 40,
                       ),
                       const SizedBox(width: 10),
@@ -1148,7 +1149,9 @@ class _RecentActivityCard extends StatelessWidget {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              'Ref: $refOrTel · ${formatFecha(tx.fechaCreacion ?? tx.horaLocal)}',
+                              refOrTel.isNotEmpty
+                                  ? 'Ref: $refOrTel · ${formatFecha(tx.fechaCreacion ?? tx.horaLocal)}'
+                                  : formatFecha(tx.fechaCreacion ?? tx.horaLocal),
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 fontSize: 11.5,

@@ -133,12 +133,16 @@ class ValidarSesionDetalleDto {
     required this.valida,
     this.username,
     this.curp,
+    this.biometriaFacialActiva,
+    this.totpActivo,
     this.mensaje,
   });
 
   final bool valida;
   final String? username;
   final String? curp;
+  final bool? biometriaFacialActiva;
+  final bool? totpActivo;
   final String? mensaje;
 
   factory ValidarSesionDetalleDto.fromJson(Map<String, dynamic> json) =>
@@ -146,6 +150,11 @@ class ValidarSesionDetalleDto {
         valida: json['valida'] == true,
         username: json['username']?.toString(),
         curp: json['curp']?.toString(),
+        biometriaFacialActiva: json['biometriaFacialActiva'] is bool
+            ? json['biometriaFacialActiva'] as bool
+            : null,
+        totpActivo:
+            json['totpActivo'] is bool ? json['totpActivo'] as bool : null,
         mensaje: json['mensaje']?.toString(),
       );
 }

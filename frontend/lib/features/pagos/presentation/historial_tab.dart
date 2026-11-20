@@ -357,9 +357,9 @@ class _HistorialCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final title = tx.producto ?? tx.servicio ?? 'Pago de servicio';
-    final refOrTel = tx.referencia.isNotEmpty
-        ? tx.referencia
-        : (tx.telefono.isNotEmpty ? tx.telefono : 'Sin referencia');
+    final refClean = limpiarIdentificadorComodin(tx.referencia);
+    final telClean = limpiarIdentificadorComodin(tx.telefono);
+    final refOrTel = refClean.isNotEmpty ? refClean : telClean;
 
     return InkWell(
       borderRadius: BorderRadius.circular(18),
@@ -375,7 +375,7 @@ class _HistorialCard extends StatelessWidget {
                 children: [
                   ServiceLogo(
                     urlLogo: tx.urlLogo,
-                    tipoFront: tx.referencia.isNotEmpty ? 2 : 1,
+                    tipoFront: refClean.isNotEmpty ? 2 : 1,
                     size: 44,
                   ),
                   const SizedBox(width: 10),
@@ -435,14 +435,15 @@ class _HistorialCard extends StatelessWidget {
                 runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text(
-                    'Ref: $refOrTel',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontFamily: 'monospace',
-                      color: AppColors.mutedText,
+                  if (refOrTel.isNotEmpty)
+                    Text(
+                      'Ref: $refOrTel',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontFamily: 'monospace',
+                        color: AppColors.mutedText,
+                      ),
                     ),
-                  ),
                   CopyChip(
                     value: tx.upc,
                     displayLabel: 'UPC: ${tx.upc}',

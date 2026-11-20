@@ -87,6 +87,15 @@ export function sintetizarRespuestaProveedor(
   }
 }
 
+export function limpiarIdentificadorComodin(raw?: string | null): string {
+  if (!raw) return '';
+  const clean = raw.trim();
+  if (!clean || clean === '0' || clean === '#1111111111' || clean === '1111111111') {
+    return '';
+  }
+  return clean;
+}
+
 export function resolverLeyendaComprobante(
   legend?: string | null,
   servicio?: string | null,

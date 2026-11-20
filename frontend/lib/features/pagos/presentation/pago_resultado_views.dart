@@ -63,8 +63,12 @@ class _PagoComprobanteScreenState
               servicio: c.servicio,
               idProducto: c.idProducto,
               producto: c.producto,
-              telefono: c.telefono,
-              referencia: c.referencia,
+              telefono: limpiarIdentificadorComodin(c.telefono).isNotEmpty
+                  ? limpiarIdentificadorComodin(c.telefono)
+                  : null,
+              referencia: limpiarIdentificadorComodin(c.referencia).isNotEmpty
+                  ? limpiarIdentificadorComodin(c.referencia)
+                  : null,
               montoPagado: c.montoPagado,
               comision: c.comision,
               pin: c.pin,
@@ -106,9 +110,11 @@ class _PagoComprobanteScreenState
   @override
   Widget build(BuildContext context) {
     final c = widget.comprobante;
-    final refOTel = (c.referencia != null && c.referencia!.isNotEmpty)
-        ? c.referencia!
-        : (c.telefono != null && c.telefono!.isNotEmpty ? c.telefono! : '-');
+    final refLimpia = limpiarIdentificadorComodin(c.referencia);
+    final telLimpio = limpiarIdentificadorComodin(c.telefono);
+    final refOTel = refLimpia.isNotEmpty
+        ? refLimpia
+        : (telLimpio.isNotEmpty ? telLimpio : '');
 
     return Scaffold(
       appBar: AppBar(
@@ -215,7 +221,8 @@ class _PagoComprobanteScreenState
                               '${c.servicio} · ${c.producto}',
                             ),
                             _ReceiptRow('Cuenta de cargo', maskCuenta(c.numCuenta)),
-                            _ReceiptRow('Referencia / Teléfono', refOTel),
+                            if (refOTel.isNotEmpty)
+                              _ReceiptRow('Referencia / Teléfono', refOTel),
                             if (c.comision != null && c.comision! > 0)
                               _ReceiptRow('Comisión', formatMxn(c.comision)),
                             if (c.saldoDisponibleActual != null)
@@ -655,8 +662,12 @@ class _TransaccionDetalleScreenState
               servicio: tx.servicio ?? 'Pago de servicio',
               idProducto: tx.idProducto,
               producto: tx.producto ?? 'Operación digital',
-              telefono: tx.telefono,
-              referencia: tx.referencia,
+              telefono: limpiarIdentificadorComodin(tx.telefono).isNotEmpty
+                  ? limpiarIdentificadorComodin(tx.telefono)
+                  : null,
+              referencia: limpiarIdentificadorComodin(tx.referencia).isNotEmpty
+                  ? limpiarIdentificadorComodin(tx.referencia)
+                  : null,
               montoPagado: tx.monto,
               comision: tx.comision,
               legend: resolverLeyendaComprobante(
@@ -779,11 +790,15 @@ class _TransaccionDetalleScreenState
                   if (tx.idTxGestoPago != null && tx.idTxGestoPago!.isNotEmpty)
                     _ReceiptRow('ID de operación', tx.idTxGestoPago!),
                   _ReceiptRow('Cuenta', maskCuenta(tx.numeroCuenta)),
-                  _TicketCopyRow(
-                    label: 'Referencia / Teléfono',
-                    value: tx.referencia.isNotEmpty ? tx.referencia : tx.telefono,
-                    copyLabel: 'Referencia',
-                  ),
+                  if (limpiarIdentificadorComodin(tx.referencia).isNotEmpty ||
+                      limpiarIdentificadorComodin(tx.telefono).isNotEmpty)
+                    _TicketCopyRow(
+                      label: 'Referencia / Teléfono',
+                      value: limpiarIdentificadorComodin(tx.referencia).isNotEmpty
+                          ? limpiarIdentificadorComodin(tx.referencia)
+                          : limpiarIdentificadorComodin(tx.telefono),
+                      copyLabel: 'Referencia',
+                    ),
                   if (tx.comision != null)
                     _ReceiptRow('Comisión', formatMxn(tx.comision)),
                   _ReceiptRow(

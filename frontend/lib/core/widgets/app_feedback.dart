@@ -20,6 +20,18 @@ String maskCuenta(String? numCuenta) {
   return '**** **** **** ${clean.substring(clean.length - 4)}';
 }
 
+String limpiarIdentificadorComodin(String? raw) {
+  if (raw == null) return '';
+  final clean = raw.trim();
+  if (clean.isEmpty ||
+      clean == '0' ||
+      clean == '#1111111111' ||
+      clean == '1111111111') {
+    return '';
+  }
+  return clean;
+}
+
 String formatCuentaGrupos(String? numCuenta) {
   if (numCuenta == null || numCuenta.trim().isEmpty) return 'No disponible';
   final clean = numCuenta.trim();

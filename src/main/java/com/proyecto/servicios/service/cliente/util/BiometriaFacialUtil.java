@@ -60,7 +60,7 @@ public final class BiometriaFacialUtil {
             return false;
         }
         String trimmed = embedding.trim();
-        if (trimmed.isEmpty() || trimmed.length() > 2048) {
+        if (trimmed.isEmpty() || trimmed.length() > 8192) {
             return false;
         }
         try {
@@ -81,13 +81,22 @@ public final class BiometriaFacialUtil {
         }
     }
 
-    private static double[] parsearVector(String vectorStr) {
-        // Limpia corchetes en formato JSON "[0.12, -0.34, ...]"
-        String limpio = vectorStr.replaceAll("[\\[\\]\\s]", "");
+    public static double[] parsearVector(String vectorStr) {
+        if (vectorStr == null) {
+            return new double[0];
+        }
+        String contenido = vectorStr.trim();
+        int openBracket = contenido.indexOf('[');
+        int closeBracket = contenido.lastIndexOf(']');
+        if (openBracket >= 0 && closeBracket > openBracket) {
+            contenido = contenido.substring(openBracket + 1, closeBracket);
+        }
+        String limpio = contenido.replaceAll("[\\[\\]\\s\"]", "");
         if (limpio.isEmpty()) {
             return new double[0];
         }
         return Arrays.stream(limpio.split(","))
+                .filter(s -> !s.isEmpty())
                 .mapToDouble(Double::parseDouble)
                 .toArray();
     }

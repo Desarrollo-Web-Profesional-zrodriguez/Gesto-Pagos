@@ -400,6 +400,8 @@ public class PagoServicioServiceImpl implements PagoServicioService {
         String emailDestino = resolverEmailDestino(request.getCorreoElectronico(), cliente.getCorreoElectronico());
         String nombreCliente = ((cliente.getNombre() != null ? cliente.getNombre() : "") + " "
                 + (cliente.getApellidoPaterno() != null ? cliente.getApellidoPaterno() : "")).trim();
+        String telefonoVisible = limpiarIdentificadorVisible(telefono);
+        String referenciaVisible = limpiarIdentificadorVisible(referencia);
 
         ComprobantePagoEmailDto emailDto = ComprobantePagoEmailDto.builder()
                 .destinatarioEmail(emailDestino)
@@ -412,8 +414,8 @@ public class PagoServicioServiceImpl implements PagoServicioService {
                 .servicio(productoCatalogo.getServicio())
                 .idProducto(request.getIdProducto())
                 .producto(productoCatalogo.getProducto())
-                .telefono(telefono)
-                .referencia(referencia)
+                .telefono(telefonoVisible)
+                .referencia(referenciaVisible)
                 .montoPagado(montoPago)
                 .comision(comisionProveedor)
                 .pin(pin != null && !pin.trim().isEmpty() ? pin.trim() : null)
@@ -446,8 +448,8 @@ public class PagoServicioServiceImpl implements PagoServicioService {
                 .servicio(productoCatalogo.getServicio())
                 .idProducto(request.getIdProducto())
                 .producto(productoCatalogo.getProducto())
-                .telefono(telefono)
-                .referencia(referencia)
+                .telefono(telefonoVisible)
+                .referencia(referenciaVisible)
                 .montoPagado(montoPago)
                 .comision(comisionProveedor)
                 .saldoAnterior(reserva.saldoAnterior())
@@ -498,6 +500,8 @@ public class PagoServicioServiceImpl implements PagoServicioService {
         String emailDestino = resolverEmailDestino(request.getCorreoElectronico(), cliente.getCorreoElectronico());
         String nombreCliente = ((cliente.getNombre() != null ? cliente.getNombre() : "") + " "
                 + (cliente.getApellidoPaterno() != null ? cliente.getApellidoPaterno() : "")).trim();
+        String telefonoVisible = limpiarIdentificadorVisible(telefono);
+        String referenciaVisible = limpiarIdentificadorVisible(referencia);
 
         ComprobantePagoEmailDto emailDto = ComprobantePagoEmailDto.builder()
                 .destinatarioEmail(emailDestino)
@@ -510,8 +514,8 @@ public class PagoServicioServiceImpl implements PagoServicioService {
                 .servicio(productoCatalogo.getServicio())
                 .idProducto(request.getIdProducto())
                 .producto(productoCatalogo.getProducto())
-                .telefono(telefono)
-                .referencia(referencia)
+                .telefono(telefonoVisible)
+                .referencia(referenciaVisible)
                 .montoPagado(montoPago)
                 .legend(legend)
                 .fechaProveedor(fechaProveedor)
@@ -546,8 +550,8 @@ public class PagoServicioServiceImpl implements PagoServicioService {
                 .servicio(productoCatalogo.getServicio())
                 .idProducto(request.getIdProducto())
                 .producto(productoCatalogo.getProducto())
-                .telefono(telefono)
-                .referencia(referencia)
+                .telefono(telefonoVisible)
+                .referencia(referenciaVisible)
                 .montoPagado(montoPago)
                 .saldoAnterior(reserva.saldoAnterior())
                 .saldoDisponibleActual(reserva.saldoAnterior())
@@ -839,6 +843,17 @@ public class PagoServicioServiceImpl implements PagoServicioService {
             return xml.getMensaje().getIdTx();
         }
         return null;
+    }
+
+    private static String limpiarIdentificadorVisible(String valor) {
+        if (valor == null) {
+            return null;
+        }
+        String v = valor.trim();
+        if (v.isEmpty() || TELEFONO_DEFECTO_PIN.equals(v) || TELEFONO_DEFECTO_SERVICIOS.equals(v)) {
+            return null;
+        }
+        return v;
     }
 
     private String resolverEmailDestino(String correoRequest, String correoCliente) {

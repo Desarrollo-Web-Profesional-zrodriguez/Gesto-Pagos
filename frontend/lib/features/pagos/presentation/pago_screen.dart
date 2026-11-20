@@ -233,18 +233,23 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
           StrictDecimal.fromDouble(val.montoValidado ?? p.precio ?? 0);
       final correoSesion = _correoSesion;
 
+      final telValidadoLimpio =
+          limpiarIdentificadorComodin(val.telefonoNormalizado);
+      final refValidadaLimpia =
+          limpiarIdentificadorComodin(val.referenciaNormalizada);
+      final telManual = _telefonoCtrl.text.trim();
+      final refManual = _referenciaCtrl.text.trim();
+
       final req = PagoServicioRequestDto(
         numCuenta: numCuenta,
         idServicio: p.idServicio,
         idProducto: p.idProducto,
         monto: montoToSend,
         telefono: p.esRecargaTelefonica
-            ? (val.telefonoNormalizado ?? _telefonoCtrl.text)
-            : (_telefonoCtrl.text.trim().isNotEmpty
-                ? _telefonoCtrl.text
-                : null),
+            ? (telValidadoLimpio.isNotEmpty ? telValidadoLimpio : telManual)
+            : (telManual.isNotEmpty ? telManual : null),
         referencia: p.esPagoServicio
-            ? (val.referenciaNormalizada ?? _referenciaCtrl.text)
+            ? (refValidadaLimpia.isNotEmpty ? refValidadaLimpia : refManual)
             : null,
         codigo2fa: factor2fa,
         correoElectronico: correoSesion.isNotEmpty ? correoSesion : null,
@@ -346,8 +351,13 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
               servicio: ticket.servicio,
               idProducto: ticket.idProducto,
               producto: ticket.producto,
-              telefono: ticket.telefono,
-              referencia: ticket.referencia,
+              telefono: limpiarIdentificadorComodin(ticket.telefono).isNotEmpty
+                  ? limpiarIdentificadorComodin(ticket.telefono)
+                  : null,
+              referencia:
+                  limpiarIdentificadorComodin(ticket.referencia).isNotEmpty
+                      ? limpiarIdentificadorComodin(ticket.referencia)
+                      : null,
               montoPagado: ticket.montoPagado,
               legend: resolverLeyendaComprobante(
                 ticket.legend ?? widget.producto.legend,
@@ -866,10 +876,20 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
                 const SizedBox(height: 10),
                 _SummaryRow('Servicio', val.servicio),
                 _SummaryRow('Producto', val.producto),
-                if (val.referenciaNormalizada != null && p.esPagoServicio)
-                  _SummaryRow('Referencia validada', val.referenciaNormalizada!),
-                if (val.telefonoNormalizado != null && p.esRecargaTelefonica)
-                  _SummaryRow('Teléfono validado', val.telefonoNormalizado!),
+                if (limpiarIdentificadorComodin(val.referenciaNormalizada)
+                        .isNotEmpty &&
+                    p.esPagoServicio)
+                  _SummaryRow(
+                    'Referencia validada',
+                    limpiarIdentificadorComodin(val.referenciaNormalizada),
+                  ),
+                if (limpiarIdentificadorComodin(val.telefonoNormalizado)
+                        .isNotEmpty &&
+                    (p.esRecargaTelefonica || p.esPinOEntretenimiento))
+                  _SummaryRow(
+                    'Teléfono validado',
+                    limpiarIdentificadorComodin(val.telefonoNormalizado),
+                  ),
                 if (val.numCuentaEnmascarada != null)
                   _SummaryRow('Cuenta de cargo', val.numCuentaEnmascarada!),
                 if (val.montoValidado != null)
@@ -1156,15 +1176,17 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
     );
     final saldoIntacto =
         comp?.saldoDisponibleActual ?? cuenta?.saldo?.saldoDisponible;
-    final refOTel = (comp?.referencia != null && comp!.referencia!.isNotEmpty)
-        ? comp.referencia!
+    final compRefLimpia = limpiarIdentificadorComodin(comp?.referencia);
+    final compTelLimpio = limpiarIdentificadorComodin(comp?.telefono);
+    final refOTel = compRefLimpia.isNotEmpty
+        ? compRefLimpia
         : (_referenciaCtrl.text.trim().isNotEmpty
             ? _referenciaCtrl.text.trim()
-            : ((comp?.telefono != null && comp!.telefono!.isNotEmpty)
-                ? comp.telefono!
+            : (compTelLimpio.isNotEmpty
+                ? compTelLimpio
                 : (_telefonoCtrl.text.trim().isNotEmpty
                     ? _telefonoCtrl.text.trim()
-                    : '-')));
+                    : '')));
 
     final ticketParaCorreo = comp ??
         PagoServicioResponseDto(
@@ -1312,7 +1334,8 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
                       'Cuenta (sin afectación)',
                       maskCuenta(ticketParaCorreo.numCuenta),
                     ),
-                    _SummaryRow('Referencia / Teléfono', refOTel),
+                    if (refOTel.isNotEmpty)
+                      _SummaryRow('Referencia / Teléfono', refOTel),
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.all(12),

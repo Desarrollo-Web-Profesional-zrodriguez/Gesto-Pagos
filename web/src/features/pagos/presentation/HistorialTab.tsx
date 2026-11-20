@@ -28,6 +28,7 @@ import { useSession } from '../../../core/session/SessionContext';
 import {
   formatFecha,
   formatMxn,
+  limpiarIdentificadorComodin,
   resolverLeyendaComprobante,
   sintetizarRespuestaProveedor,
 } from '../../../core/utils/formatters';
@@ -176,8 +177,8 @@ export const HistorialTab: React.FC = () => {
         servicio: tx.servicio,
         idProducto: tx.idProducto,
         producto: tx.producto,
-        telefono: tx.telefono,
-        referencia: tx.referencia,
+        telefono: limpiarIdentificadorComodin(tx.telefono) || undefined,
+        referencia: limpiarIdentificadorComodin(tx.referencia) || undefined,
         montoPagado: tx.monto !== undefined ? StrictDecimal.fromNumber(tx.monto) : undefined,
         comision: tx.comision !== undefined ? StrictDecimal.fromNumber(tx.comision) : undefined,
         legend: resolverLeyendaComprobante(tx.legend, tx.servicio, esExitoso),
@@ -377,7 +378,9 @@ export const HistorialTab: React.FC = () => {
       ) : (
         <div className="space-y-3">
           {filtered.map((tx) => {
-            const refOrTel = tx.referencia || tx.telefono || 'Sin referencia';
+            const refOrTel =
+              limpiarIdentificadorComodin(tx.referencia) ||
+              limpiarIdentificadorComodin(tx.telefono);
             const labelServicio = tx.producto || tx.servicio || `Servicio #${tx.idServicio}`;
             return (
               <div
@@ -389,7 +392,7 @@ export const HistorialTab: React.FC = () => {
                   <ServiceLogo
                     urlLogo={tx.urlLogo}
                     alt={tx.servicio || labelServicio}
-                    tipoFront={tx.referencia ? 2 : 1}
+                    tipoFront={limpiarIdentificadorComodin(tx.referencia) ? 2 : 1}
                   />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -402,9 +405,11 @@ export const HistorialTab: React.FC = () => {
                       <p className="text-xs font-medium text-gp-muted">{tx.servicio}</p>
                     )}
                     <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gp-muted">
-                      <span>
-                        Ref/Tel: <strong className="font-mono text-gp-primary">{refOrTel}</strong>
-                      </span>
+                      {refOrTel && (
+                        <span>
+                          Ref/Tel: <strong className="font-mono text-gp-primary">{refOrTel}</strong>
+                        </span>
+                      )}
                       {tx.upc && (
                         <span className="inline-flex items-center gap-1">
                           UPC: <CopyChip value={tx.upc} toastTitle="UPC copiado" />
@@ -493,13 +498,18 @@ export const HistorialTab: React.FC = () => {
                   {selectedTx.producto || `#${selectedTx.idProducto}`}
                 </span>
               </div>
-              <div className="flex items-center justify-between gap-4 border-b border-slate-100 py-1.5">
-                <span className="text-gp-muted">Referencia / Teléfono</span>
-                <CopyChip
-                  value={selectedTx.referencia || selectedTx.telefono}
-                  toastTitle="Referencia copiada"
-                />
-              </div>
+              {(() => {
+                const refOTelModal =
+                  limpiarIdentificadorComodin(selectedTx.referencia) ||
+                  limpiarIdentificadorComodin(selectedTx.telefono);
+                if (!refOTelModal) return null;
+                return (
+                  <div className="flex items-center justify-between gap-4 border-b border-slate-100 py-1.5">
+                    <span className="text-gp-muted">Referencia / Teléfono</span>
+                    <CopyChip value={refOTelModal} toastTitle="Referencia copiada" />
+                  </div>
+                );
+              })()}
               <div className="flex items-center justify-between gap-4 border-b border-slate-100 py-1.5">
                 <span className="text-gp-muted">Importe pagado</span>
                 <span className="font-mono font-bold text-gp-primary tabular-nums">

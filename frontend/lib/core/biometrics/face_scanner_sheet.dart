@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:gestopago_app/app/theme/app_theme.dart';
 import 'package:gestopago_app/core/biometrics/face_embedding_extractor.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
@@ -78,18 +79,23 @@ class _FaceScannerSheetState extends State<FaceScannerSheet> {
         ResolutionPreset.medium,
         enableAudio: false,
         imageFormatGroup: Platform.isAndroid
-            ? ImageFormatGroup.jpeg
+            ? ImageFormatGroup.nv21
             : ImageFormatGroup.bgra8888,
       );
 
       await controller.initialize();
+      try {
+        await controller.setFlashMode(FlashMode.off);
+      } catch (_) {
+        // Las cámaras frontales sin flash ignoran este ajuste de forma segura.
+      }
 
       _faceDetector = FaceDetector(
         options: FaceDetectorOptions(
           enableLandmarks: true,
-          enableContours: true,
+          enableContours: false,
           enableClassification: true,
-          minFaceSize: 0.22,
+          minFaceSize: 0.15,
           performanceMode: FaceDetectorMode.accurate,
         ),
       );
@@ -134,7 +140,13 @@ class _FaceScannerSheetState extends State<FaceScannerSheet> {
     CameraController controller,
     FaceDetector detector,
   ) async {
-    final shot = await controller.takePicture();
+    XFile? shot;
+    try {
+      shot = await controller.takePicture();
+    } on CameraException {
+      await Future<void>.delayed(const Duration(milliseconds: 280));
+      shot = await controller.takePicture();
+    }
     final file = File(shot.path);
     try {
       final inputImage = InputImage.fromFilePath(shot.path);
@@ -181,7 +193,7 @@ class _FaceScannerSheetState extends State<FaceScannerSheet> {
       setState(() {
         _statusLabel = 'Confirmando estabilidad facial (2/2)...';
       });
-      await Future<void>.delayed(const Duration(milliseconds: 220));
+      await Future<void>.delayed(const Duration(milliseconds: 350));
 
       final second = await _captureSingleSample(controller, detector);
       if (!second.isValid) {
@@ -198,7 +210,7 @@ class _FaceScannerSheetState extends State<FaceScannerSheet> {
         first.serialized!,
         second.serialized!,
       );
-      if (stability < 0.82) {
+      if (stability < 0.78) {
         if (!mounted) return;
         setState(() {
           _capturing = false;
@@ -225,6 +237,22 @@ class _FaceScannerSheetState extends State<FaceScannerSheet> {
       if (mounted) {
         Navigator.of(context).pop(combined);
       }
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      final detail = (e.message ?? '').toLowerCase();
+      setState(() {
+        _capturing = false;
+        _hintError = detail.contains('download') || detail.contains('waiting')
+            ? 'El motor biométrico está terminando de inicializarse en tu teléfono. Espera unos segundos e intenta de nuevo.'
+            : 'No se pudo procesar la imagen del sensor facial. Asegúrate de tener buena luz y vuelve a intentar.';
+      });
+    } on CameraException {
+      if (!mounted) return;
+      setState(() {
+        _capturing = false;
+        _hintError =
+            'La cámara frontal está ocupada en este instante. Espera un segundo y presiona Escanear mi rostro.';
+      });
     } catch (_) {
       if (!mounted) return;
       setState(() {

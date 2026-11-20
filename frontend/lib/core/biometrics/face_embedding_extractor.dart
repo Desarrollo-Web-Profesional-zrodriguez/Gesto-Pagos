@@ -32,11 +32,11 @@ class FaceExtractionResult {
 class FaceEmbeddingExtractor {
   FaceEmbeddingExtractor._();
 
-  static const double minInterOcularPixels = 28.0;
-  static const double maxHeadYawDeg = 16.0;
-  static const double maxHeadRollDeg = 15.0;
-  static const double maxHeadPitchDeg = 16.0;
-  static const double minEyeOpenProb = 0.40;
+  static const double minInterOcularPixels = 22.0;
+  static const double maxHeadYawDeg = 22.0;
+  static const double maxHeadRollDeg = 22.0;
+  static const double maxHeadPitchDeg = 24.0;
+  static const double minEyeOpenProb = 0.25;
 
   static FaceExtractionResult extractFromFaces(List<Face> faces) {
     if (faces.isEmpty) {
@@ -173,9 +173,9 @@ class FaceEmbeddingExtractor {
 
     double headSpan;
     if (leftEar != null && rightEar != null) {
-      headSpan = distNorm(leftEar, rightEar);
+      headSpan = 0.55 * distNorm(leftEar, rightEar) + 0.45 * (boxW * 0.90);
     } else if (faceOval != null && faceOval.length >= 28) {
-      headSpan = distNorm(faceOval[9], faceOval[27]);
+      headSpan = 0.55 * distNorm(faceOval[9], faceOval[27]) + 0.45 * (boxW * 0.90);
     } else {
       headSpan = boxW * 0.90;
     }

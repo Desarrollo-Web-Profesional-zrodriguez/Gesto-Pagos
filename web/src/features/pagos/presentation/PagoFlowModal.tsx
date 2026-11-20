@@ -31,6 +31,7 @@ import { useSession } from '../../../core/session/SessionContext';
 import {
   formatFecha,
   formatMxn,
+  limpiarIdentificadorComodin,
   maskCuenta,
   resolverLeyendaComprobante,
   sintetizarRespuestaProveedor,
@@ -149,9 +150,10 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
 
   if (!producto) return null;
 
-  const isTipoRecarga = producto.tipoFront === 1;
-  const isFijo = esMontoFijo(producto);
   const isPin = esPinEntretenimiento(producto);
+  const isRecargaTelefonica = producto.tipoFront === 1 && !isPin;
+  const isServicioConRef = producto.tipoFront !== 1;
+  const isFijo = esMontoFijo(producto);
   const disponible = saldoActual?.saldoDisponible ?? cuentaActiva?.saldo?.saldoDisponible ?? 0;
 
   const currentStepIndex =
@@ -168,8 +170,10 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
     }
 
     const resCheck = collectValidationErrors({
-      identificador: isTipoRecarga
+      identificador: isRecargaTelefonica
         ? BackendValidators.telefono(telefono, true)
+        : isPin
+        ? BackendValidators.telefono(telefono, false)
         : BackendValidators.referenciaPago(referencia, true),
       monto: isFijo
         ? null
@@ -195,12 +199,13 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
     setSummaryMsg(null);
     setValidating(true);
     try {
+      const telLimpio = telefono.trim();
       const res = await pagoRepository.validarReferencia({
         numCuenta: cuentaActiva.numeroCuenta,
         idServicio: producto.idServicio,
         idProducto: producto.idProducto,
-        referencia: isTipoRecarga ? undefined : referencia.trim(),
-        telefono: isTipoRecarga ? telefono.trim() : undefined,
+        referencia: isServicioConRef ? referencia.trim() : undefined,
+        telefono: isRecargaTelefonica ? telLimpio : telLimpio || undefined,
         monto: parsedMonto,
       });
 
@@ -272,13 +277,17 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
 
     setSubmittingPayment(true);
     try {
+      const telValidadoReal = limpiarIdentificadorComodin(validacion.telefonoNormalizado);
+      const refValidadaReal = limpiarIdentificadorComodin(validacion.referenciaNormalizada);
       const outcome = await pagoRepository.realizarPago({
         numCuenta: cuentaActiva.numeroCuenta,
         idServicio: producto.idServicio,
         idProducto: producto.idProducto,
         monto: montoToSend,
-        telefono: isTipoRecarga ? validacion.telefonoNormalizado ?? telefono : undefined,
-        referencia: isTipoRecarga ? undefined : validacion.referenciaNormalizada ?? referencia,
+        telefono: isRecargaTelefonica
+          ? telValidadoReal || telefono.trim()
+          : telefono.trim() || undefined,
+        referencia: isServicioConRef ? refValidadaReal || referencia.trim() : undefined,
         twoFactor: cleanTotp,
         correoElectronico: correoSesion || undefined,
         idempotencyKey,
@@ -371,8 +380,8 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
         servicio: comp.servicio ?? producto.servicio,
         idProducto: comp.idProducto ?? producto.idProducto,
         producto: comp.producto ?? producto.producto,
-        telefono: comp.telefono,
-        referencia: comp.referencia,
+        telefono: limpiarIdentificadorComodin(comp.telefono) || undefined,
+        referencia: limpiarIdentificadorComodin(comp.referencia) || undefined,
         montoPagado:
           comp.montoPagado !== undefined ? StrictDecimal.fromNumber(comp.montoPagado) : undefined,
         comision: comp.comision !== undefined ? StrictDecimal.fromNumber(comp.comision) : undefined,
@@ -482,7 +491,34 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
             )}
           </div>
 
-          {isTipoRecarga ? (
+          {isPin ? (
+            <div className="space-y-3">
+              <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/70 p-3.5 text-xs font-medium text-indigo-950">
+                Producto digital / entretenimiento: no es obligatorio ingresar teléfono ni número de
+                referencia; recibirás tu código PIN en pantalla y en tu correo.
+              </div>
+              <div>
+                <label className="input-label">
+                  Teléfono asociado <span className="font-normal text-gp-muted">(opcional, 10 dígitos)</span>
+                </label>
+                <input
+                  className={`input-field font-mono text-base tracking-wider ${
+                    errors.identificador ? 'input-field-error' : ''
+                  }`}
+                  inputMode="numeric"
+                  maxLength={10}
+                  value={telefono}
+                  onChange={(e) => {
+                    const next = e.target.value.replace(/\D/g, '');
+                    setTelefono(next);
+                    setFieldValidation('identificador', BackendValidators.telefono(next, false));
+                  }}
+                  placeholder="5512345678"
+                />
+                <FieldError message={errors.identificador} />
+              </div>
+            </div>
+          ) : isRecargaTelefonica ? (
             <div>
               <label className="input-label">
                 Número telefónico celular (10 dígitos) <span className="text-rose-500">*</span>
@@ -503,11 +539,6 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
                 placeholder="5512345678"
               />
               <FieldError message={errors.identificador} />
-              {isPin && (
-                <p className="mt-1.5 text-xs text-gp-muted">
-                  Ingresa el número celular de 10 dígitos al que se asociará tu código digital.
-                </p>
-              )}
             </div>
           ) : (
             <div>
@@ -660,16 +691,20 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
                   {phase.validacion.servicio} · {phase.validacion.producto}
                 </span>
               </div>
-              <div className="flex justify-between gap-3">
-                <span className="text-gp-muted">
-                  {isTipoRecarga ? 'Teléfono validado' : 'Referencia validada'}
-                </span>
-                <span className="font-mono font-bold text-gp-primary">
-                  {isTipoRecarga
-                    ? phase.validacion.telefonoNormalizado
-                    : phase.validacion.referenciaNormalizada}
-                </span>
-              </div>
+              {(() => {
+                const valorConfirmado = isServicioConRef
+                  ? limpiarIdentificadorComodin(phase.validacion.referenciaNormalizada)
+                  : limpiarIdentificadorComodin(phase.validacion.telefonoNormalizado);
+                if (!valorConfirmado) return null;
+                return (
+                  <div className="flex justify-between gap-3">
+                    <span className="text-gp-muted">
+                      {isServicioConRef ? 'Referencia validada' : 'Teléfono validado'}
+                    </span>
+                    <span className="font-mono font-bold text-gp-primary">{valorConfirmado}</span>
+                  </div>
+                );
+              })()}
               <div className="flex justify-between gap-3">
                 <span className="text-gp-muted">Cuenta de cargo</span>
                 <span className="font-mono text-gp-primary">
@@ -900,12 +935,18 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
                   {phase.comprobante.servicio} · {phase.comprobante.producto}
                 </span>
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-gp-muted">Referencia / Teléfono</span>
-                <span className="font-mono font-semibold text-gp-primary">
-                  {phase.comprobante.referencia || phase.comprobante.telefono || '-'}
-                </span>
-              </div>
+              {(() => {
+                const refOTelExito =
+                  limpiarIdentificadorComodin(phase.comprobante.referencia) ||
+                  limpiarIdentificadorComodin(phase.comprobante.telefono);
+                if (!refOTelExito) return null;
+                return (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-gp-muted">Referencia / Teléfono</span>
+                    <span className="font-mono font-semibold text-gp-primary">{refOTelExito}</span>
+                  </div>
+                );
+              })()}
               {(phase.comprobante.comision ?? 0) > 0 && (
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-gp-muted">Comisión</span>
@@ -1072,8 +1113,10 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
             servicio: rawComp?.servicio ?? producto.servicio,
             idProducto: rawComp?.idProducto ?? producto.idProducto,
             producto: rawComp?.producto ?? producto.producto,
-            telefono: rawComp?.telefono ?? (telefono || undefined),
-            referencia: rawComp?.referencia ?? (referencia || undefined),
+            telefono:
+              limpiarIdentificadorComodin(rawComp?.telefono) || telefono.trim() || undefined,
+            referencia:
+              limpiarIdentificadorComodin(rawComp?.referencia) || referencia.trim() || undefined,
             montoPagado: montoIntentado,
             saldoDisponibleActual: rawComp?.saldoDisponibleActual ?? disponible,
             legend: leyendaFallida,
@@ -1132,12 +1175,20 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
                       {maskCuenta(ticketFallidoDto.numCuenta)}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-gp-muted">Referencia / Teléfono</span>
-                    <span className="font-mono font-semibold text-gp-primary">
-                      {ticketFallidoDto.referencia || ticketFallidoDto.telefono || '-'}
-                    </span>
-                  </div>
+                  {(() => {
+                    const refOTelFallo =
+                      limpiarIdentificadorComodin(ticketFallidoDto.referencia) ||
+                      limpiarIdentificadorComodin(ticketFallidoDto.telefono);
+                    if (!refOTelFallo) return null;
+                    return (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-gp-muted">Referencia / Teléfono</span>
+                        <span className="font-mono font-semibold text-gp-primary">
+                          {refOTelFallo}
+                        </span>
+                      </div>
+                    );
+                  })()}
                   <div className="rounded-xl border border-rose-200/80 bg-rose-50/60 p-3 text-xs">
                     <span className="block text-[10px] font-bold uppercase tracking-wider text-rose-800">
                       Detalle del Proveedor GestoPago
