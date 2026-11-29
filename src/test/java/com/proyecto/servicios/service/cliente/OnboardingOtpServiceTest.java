@@ -92,6 +92,7 @@ class OnboardingOtpServiceTest {
         ClienteRegistroRequest regReq = ClienteRegistroRequest.builder()
                 .nombre("Juan")
                 .correoElectronico(email)
+                .saldoInicial(new java.math.BigDecimal("5000.00"))
                 .build();
 
         ClienteResponse mockCreado = ClienteResponse.builder()
@@ -100,7 +101,7 @@ class OnboardingOtpServiceTest {
                 .correoElectronico(email)
                 .cuentas(List.of(CuentaResponse.builder()
                         .numeroCuenta("1234567890123456")
-                        .saldo(SaldoResponse.builder().saldoDisponible(1000.0).build())
+                        .saldo(SaldoResponse.builder().saldoDisponible(0.0).build())
                         .build()))
                 .build();
         when(clienteService.registrarCliente(regReq)).thenReturn(mockCreado);
@@ -108,6 +109,7 @@ class OnboardingOtpServiceTest {
         ClienteResponse resultado = onboardingOtpService.verificarYRegistrarCliente(otpExtraido, regReq);
 
         assertNotNull(resultado);
+        assertEquals(new java.math.BigDecimal("0.00"), regReq.getSaldoInicial());
         assertEquals("Juan Perez", resultado.getNombreCompleto());
         verify(brevoEmailClient, times(2)).sendTransacEmail(eq(API_KEY), any(BrevoSendEmailRequest.class));
     }

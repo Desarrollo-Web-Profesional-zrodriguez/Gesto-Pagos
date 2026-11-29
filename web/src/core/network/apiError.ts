@@ -7,6 +7,7 @@ export interface ApiExceptionParams {
   origen?: string;
   detallesValidacion?: Record<string, string>;
   upcPendiente?: string;
+  comprobante?: Record<string, unknown>;
 }
 
 export class ApiException extends Error {
@@ -17,6 +18,7 @@ export class ApiException extends Error {
   readonly origen?: string;
   readonly detallesValidacion: Record<string, string>;
   readonly upcPendiente?: string;
+  readonly comprobante?: Record<string, unknown>;
 
   constructor(params: ApiExceptionParams) {
     super(params.mensaje);
@@ -28,6 +30,7 @@ export class ApiException extends Error {
     this.origen = params.origen;
     this.detallesValidacion = params.detallesValidacion ?? {};
     this.upcPendiente = params.upcPendiente;
+    this.comprobante = params.comprobante;
   }
 
   get esPendienteConciliacion(): boolean {
@@ -71,6 +74,17 @@ export class ApiException extends Error {
           ? Number.parseInt(String(rawCodigo), 10) || undefined
           : undefined;
 
+      const rawComprobante =
+        record.comprobante &&
+        typeof record.comprobante === 'object' &&
+        !Array.isArray(record.comprobante)
+          ? (record.comprobante as Record<string, unknown>)
+          : undefined;
+      const compUpc =
+        rawComprobante && typeof rawComprobante.upc === 'string'
+          ? rawComprobante.upc
+          : undefined;
+
       return new ApiException({
         statusCode,
         codigo,
@@ -79,7 +93,8 @@ export class ApiException extends Error {
         origen: record.origen ? String(record.origen) : undefined,
         mensaje,
         detallesValidacion: detalles,
-        upcPendiente: ApiException.extraerUpc(mensaje),
+        upcPendiente: compUpc ?? ApiException.extraerUpc(mensaje),
+        comprobante: rawComprobante,
       });
     }
 

@@ -23,7 +23,7 @@ class ModernSelectField<T> extends FormField<T> {
   ModernSelectField({
     super.key,
     required this.label,
-    required T? value,
+    required this.value,
     required this.options,
     required this.onChanged,
     this.sheetTitle,
@@ -34,13 +34,13 @@ class ModernSelectField<T> extends FormField<T> {
     super.enabled = true,
     this.mono = false,
     super.validator,
-    super.autovalidateMode,
+    super.autovalidateMode = AutovalidateMode.onUserInteraction,
   }) : super(
           initialValue: value,
           builder: (state) {
             return _ModernSelectFieldBody<T>(
               label: label,
-              value: value,
+              value: state.value,
               options: options,
               sheetTitle: sheetTitle ?? label,
               placeholder: placeholder,
@@ -59,6 +59,7 @@ class ModernSelectField<T> extends FormField<T> {
         );
 
   final String label;
+  final T? value;
   final List<SelectOption<T>> options;
   final ValueChanged<T> onChanged;
   final String? sheetTitle;
@@ -67,6 +68,22 @@ class ModernSelectField<T> extends FormField<T> {
   final String searchHint;
   final IconData? leadingIcon;
   final bool mono;
+
+  @override
+  FormFieldState<T> createState() => _ModernSelectFieldState<T>();
+}
+
+class _ModernSelectFieldState<T> extends FormFieldState<T> {
+  @override
+  ModernSelectField<T> get widget => super.widget as ModernSelectField<T>;
+
+  @override
+  void didUpdateWidget(ModernSelectField<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.value != oldWidget.value && widget.value != value) {
+      setValue(widget.value);
+    }
+  }
 }
 
 class _ModernSelectFieldBody<T> extends StatelessWidget {

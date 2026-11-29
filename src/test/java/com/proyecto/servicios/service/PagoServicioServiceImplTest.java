@@ -51,6 +51,7 @@ import com.proyecto.servicios.model.email.ComprobanteEmailResult;
 import com.proyecto.servicios.model.gestopago.catalogo.ProductCategorizedResponse;
 import com.proyecto.servicios.model.gestopago.catalogo.ProductItemDto;
 import com.proyecto.servicios.model.gestopago.catalogo.ProductListResponse;
+import com.proyecto.servicios.service.cliente.util.GoogleAuthenticatorUtil;
 import com.proyecto.servicios.service.cliente.util.PasswordEncryptionUtil;
 import com.proyecto.servicios.model.gestopago.transaccion.PagoEstatusResponse;
 import com.proyecto.servicios.model.gestopago.transaccion.PagoServicioRequest;
@@ -78,7 +79,7 @@ class PagoServicioServiceImplTest {
     private static final String TEST_SECRET_KEY = "HPo7OLqB4Fkk4E2yGOtwqw8H5fHR9kNx67OR4g4UdlA=";
     private static final String TEST_IV = "p5ldmBPdd/9pjC0bDC/nSg==";
     private static final String NUM_CUENTA_16 = "1000000001000000";
-    private static final String EMBEDDING_VALIDO = "[0.12, -0.45, 0.89, -0.05, 0.67]";
+    private static final String TEST_TOTP_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
     @Mock
     private CuentaRepository cuentaRepository;
@@ -294,7 +295,48 @@ class PagoServicioServiceImplTest {
         ReglaNegocioException ex = assertThrows(ReglaNegocioException.class, () -> pagoServicioService.procesarPago(requestValido()));
 
         assertEquals(CatalogoCodigoError.TOKEN_GESTOPAGO_INVALIDO, ex.getCatalogoError());
+        assertNotNull(ex.getComprobante());
+        assertFalse(ex.getComprobante().getExitoso());
+        assertEquals("-1", ex.getComprobante().getCodigo());
+        assertNotNull(ex.getComprobante().getUpc());
+        assertEquals(new BigDecimal("500.00"), ex.getComprobante().getSaldoDisponibleActual());
         verify(ledger).liberarRetencion(eq(NUM_CUENTA_16), anyString(), any());
+        verify(comprobanteEmailService).enviarComprobantePago(any());
+    }
+
+    @Test
+    @DisplayName("Rechazo -1 de GestoPago genera ticket fallido con UPC, libera saldo y envia correo de pago fallido")
+    void testProcesarPago_RechazoMenosUno_GeneraTicketFallidoYEnviaCorreo() {
+        configurarCatalogo(BigDecimal.ZERO);
+        configurarClienteYCuentaActivos();
+        when(ledger.reservar(any())).thenReturn(new Reserva(new BigDecimal("1000.00"), new BigDecimal("850.00")));
+        when(sendTxGateway.ejecutar(anyString(), anyString())).thenReturn(
+                respuesta(Veredicto.RECHAZADO, "-1", "No autorizado por la API de GestoPago", null));
+
+        ReglaNegocioException ex = assertThrows(ReglaNegocioException.class,
+                () -> pagoServicioService.procesarPago(requestValido()));
+
+        assertEquals("-1", ex.getCodigoGestoPago());
+        PagoServicioResponse ticket = ex.getComprobante();
+        assertNotNull(ticket);
+        assertFalse(ticket.getExitoso());
+        assertEquals("-1", ticket.getCodigo());
+        assertEquals(10, ticket.getUpc().length());
+        assertEquals("NO AUTORIZADO", ticket.getNumAutorizacion());
+        assertEquals("CFE", ticket.getServicio());
+        assertEquals("Pago CFE", ticket.getProducto());
+        assertEquals(new BigDecimal("150.00"), ticket.getMontoPagado());
+        assertEquals(new BigDecimal("1000.00"), ticket.getSaldoDisponibleActual());
+        assertTrue(ticket.getDetalleProveedor().contains("-1"));
+        assertTrue(ticket.getEmailEnviado());
+
+        verify(ledger).liberarRetencion(eq(NUM_CUENTA_16), eq(ticket.getUpc()), any());
+        ArgumentCaptor<com.proyecto.servicios.model.email.ComprobantePagoEmailDto> mailCaptor =
+                ArgumentCaptor.forClass(com.proyecto.servicios.model.email.ComprobantePagoEmailDto.class);
+        verify(comprobanteEmailService).enviarComprobantePago(mailCaptor.capture());
+        assertFalse(mailCaptor.getValue().getExitoso());
+        assertEquals("-1", mailCaptor.getValue().getCodigoRespuesta());
+        assertEquals(ticket.getUpc(), mailCaptor.getValue().getUpc());
     }
 
     // ------------------------------------------------------------------ validaciones previas (nunca tocan saldo ni proveedor)
@@ -834,11 +876,16 @@ class PagoServicioServiceImplTest {
     }
 
     @Test
-    @DisplayName("ProcesarPago 2FA: sesion activa valida aprueba el pago y renueva ultimoAcceso")
-    void testProcesarPago_2FA_SesionActivaVigente_Exitoso() {
+    @DisplayName("ProcesarPago 2FA: Google Authenticator valido aprueba el pago y renueva ultimoAcceso de sesion activa")
+    void testProcesarPago_2FA_GoogleAuthenticatorVigente_Exitoso() {
         configurarCatalogo(BigDecimal.ZERO);
         configurarClienteYCuentaActivos();
-        UsuarioLogin usuarioLogin = UsuarioLogin.builder().idUsuario(100L).activo(true).build();
+        UsuarioLogin usuarioLogin = UsuarioLogin.builder()
+                .idUsuario(100L)
+                .totpSecret(TEST_TOTP_SECRET)
+                .totpHabilitado(true)
+                .activo(true)
+                .build();
         when(usuarioLoginRepository.findByClienteIdCliente(10L)).thenReturn(Optional.of(usuarioLogin));
 
         SesionLogin sesion = SesionLogin.builder()
@@ -853,73 +900,73 @@ class PagoServicioServiceImplTest {
         when(ledger.confirmarExito(any(), any(), any())).thenReturn(new SaldosFinales(new BigDecimal("850.00"), new BigDecimal("850.00")));
 
         PagoServicioRequest req = requestValido();
-        req.setCodigo2fa("Bearer sesion-activa-123");
+        req.setCodigo2fa(GoogleAuthenticatorUtil.generarCodigoActual(TEST_TOTP_SECRET));
 
         PagoServicioResponse resp = pagoServicioService.procesarPago(req, "clave-idemp-001");
         assertNotNull(resp);
+        assertNotNull(resp.getLegend());
         verify(sesionLoginRepository).save(sesion);
     }
 
     @Test
-    @DisplayName("ProcesarPago 2FA: sesion expirada por inactividad (>5 min) inactiva sesion y lanza excepcion")
-    void testProcesarPago_2FA_SesionExpirada_LanzaAutenticacionException() {
+    @DisplayName("ProcesarPago 2FA: usuario sin Google Authenticator configurado en su perfil lanza AutenticacionException")
+    void testProcesarPago_2FA_TotpNoConfigurado_LanzaAutenticacionException() {
         configurarCatalogo(BigDecimal.ZERO);
         configurarClienteYCuentaActivos();
-        UsuarioLogin usuarioLogin = UsuarioLogin.builder().idUsuario(100L).activo(true).build();
-        when(usuarioLoginRepository.findByClienteIdCliente(10L)).thenReturn(Optional.of(usuarioLogin));
-
-        SesionLogin sesion = SesionLogin.builder()
-                .tokenSesion("sesion-expirada-123")
-                .activa(true)
-                .ultimoAcceso(LocalDateTime.now().minusMinutes(10))
+        UsuarioLogin usuarioSinTotp = UsuarioLogin.builder()
+                .idUsuario(100L)
+                .totpHabilitado(false)
+                .totpSecret(null)
+                .activo(true)
                 .build();
-        when(sesionLoginRepository.findByUsuarioIdUsuarioAndActivaTrue(100L)).thenReturn(List.of(sesion));
+        when(usuarioLoginRepository.findByClienteIdCliente(10L)).thenReturn(Optional.of(usuarioSinTotp));
 
         PagoServicioRequest req = requestValido();
-        req.setCodigo2fa("sesion-expirada-123");
+        req.setCodigo2fa("123456");
 
-        assertThrows(AutenticacionException.class, () -> pagoServicioService.procesarPago(req, "clave-idemp-001"));
-        assertFalse(sesion.getActiva());
-        verify(sesionLoginRepository).save(sesion);
+        AutenticacionException ex = assertThrows(AutenticacionException.class,
+                () -> pagoServicioService.procesarPago(req, "clave-idemp-001"));
+        assertTrue(ex.getMessage().contains("Google Authenticator"));
     }
 
     @Test
-    @DisplayName("ProcesarPago 2FA: validacion por contrasena Bcrypt exitosa")
-    void testProcesarPago_2FA_PasswordBcrypt_Exitoso() {
+    @DisplayName("ProcesarPago 2FA: rechaza contrasena o token de sesion cuando solo se permite Google Authenticator")
+    void testProcesarPago_2FA_RechazaPasswordYTokenSesion() {
         configurarCatalogo(BigDecimal.ZERO);
         configurarClienteYCuentaActivos();
         String passHash = PasswordEncryptionUtil.cifrarPassword("PassCorrecto123*");
-        UsuarioLogin usuarioLogin = UsuarioLogin.builder().idUsuario(100L).passwordHash(passHash).activo(true).build();
+        UsuarioLogin usuarioLogin = UsuarioLogin.builder()
+                .idUsuario(100L)
+                .passwordHash(passHash)
+                .totpSecret(TEST_TOTP_SECRET)
+                .totpHabilitado(true)
+                .activo(true)
+                .build();
         when(usuarioLoginRepository.findByClienteIdCliente(10L)).thenReturn(Optional.of(usuarioLogin));
-        when(sesionLoginRepository.findByUsuarioIdUsuarioAndActivaTrue(100L)).thenReturn(List.of());
-
-        when(ledger.reservar(any())).thenReturn(new Reserva(new BigDecimal("1000.00"), new BigDecimal("850.00")));
-        when(sendTxGateway.ejecutar(anyString(), anyString())).thenReturn(respuestaExito());
-        when(ledger.confirmarExito(any(), any(), any())).thenReturn(new SaldosFinales(new BigDecimal("850.00"), new BigDecimal("850.00")));
 
         PagoServicioRequest req = requestValido();
         req.setCodigo2fa("PassCorrecto123*");
 
-        PagoServicioResponse resp = pagoServicioService.procesarPago(req, "clave-idemp-001");
-        assertNotNull(resp);
+        assertThrows(AutenticacionException.class, () -> pagoServicioService.procesarPago(req, "clave-idemp-001"));
     }
 
     @Test
-    @DisplayName("ProcesarPago 2FA: todas las opciones fallan lanza AutenticacionException")
-    void testProcesarPago_2FA_TodasOpcionesFallan_LanzaAutenticacionException() {
+    @DisplayName("ProcesarPago 2FA: codigo de 6 digitos incorrecto lanza AutenticacionException")
+    void testProcesarPago_2FA_CodigoTotpIncorrecto_LanzaAutenticacionException() {
         configurarCatalogo(BigDecimal.ZERO);
         configurarClienteYCuentaActivos();
         UsuarioLogin usuarioLogin = UsuarioLogin.builder()
                 .idUsuario(100L)
-                .passwordHash(PasswordEncryptionUtil.cifrarPassword("OtroPassword"))
-                .biometricoFacialEmbedding("[0.0, 1.0]")
+                .totpSecret(TEST_TOTP_SECRET)
+                .totpHabilitado(true)
                 .activo(true)
                 .build();
         when(usuarioLoginRepository.findByClienteIdCliente(10L)).thenReturn(Optional.of(usuarioLogin));
-        when(sesionLoginRepository.findByUsuarioIdUsuarioAndActivaTrue(100L)).thenReturn(List.of());
 
+        String actual = GoogleAuthenticatorUtil.generarCodigoActual(TEST_TOTP_SECRET);
+        String incorrecto = "000000".equals(actual) ? "999999" : "000000";
         PagoServicioRequest req = requestValido();
-        req.setCodigo2fa("[1.0, 0.0]");
+        req.setCodigo2fa(incorrecto);
 
         assertThrows(AutenticacionException.class, () -> pagoServicioService.procesarPago(req, "clave-idemp-001"));
     }
@@ -1195,7 +1242,7 @@ class PagoServicioServiceImplTest {
         Saldo saldo = Saldo.builder().idSaldo(1L).cuenta(cuenta).saldoDisponible(1000.0).saldoContable(1000.0).build();
         cuenta.setSaldo(saldo);
         Cliente cliente = Cliente.builder().idCliente(10L).nombre(null).apellidoPaterno(null).correoElectronico("cliente@mail.com").activo(true).build();
-        UsuarioLogin usuarioLogin = UsuarioLogin.builder().idUsuario(100L).cliente(cliente).biometricoFacialEmbedding(EMBEDDING_VALIDO).activo(true).build();
+        UsuarioLogin usuarioLogin = UsuarioLogin.builder().idUsuario(100L).cliente(cliente).totpSecret(TEST_TOTP_SECRET).totpHabilitado(true).activo(true).build();
 
         when(cuentaRepository.findByNumeroCuenta(NUM_CUENTA_16)).thenReturn(Optional.of(cuenta));
         when(clienteRepository.findByCuentasNumeroCuenta(NUM_CUENTA_16)).thenReturn(Optional.of(cliente));
@@ -1439,7 +1486,8 @@ class PagoServicioServiceImplTest {
         UsuarioLogin usuarioLogin = UsuarioLogin.builder()
                 .idUsuario(100L)
                 .cliente(cliente)
-                .biometricoFacialEmbedding(EMBEDDING_VALIDO)
+                .totpSecret(TEST_TOTP_SECRET)
+                .totpHabilitado(true)
                 .activo(true)
                 .build();
 
@@ -1473,16 +1521,18 @@ class PagoServicioServiceImplTest {
     }
 
     @Test
-    @DisplayName("ValidarAutenticacion2FA: sesion activa con token distinto continua iterando hasta fallar")
-    void testValidarAutenticacion2FA_SesionConTokenDiferente_NoCoincide() {
+    @DisplayName("ValidarAutenticacion2FA: sesion expirada no se renueva pero TOTP valido autoriza el pago")
+    void testValidarAutenticacion2FA_TotpValidoConSesionExpiradaPrevia() {
         configurarCatalogo(BigDecimal.ZERO);
         Cuenta cuenta = Cuenta.builder().idCuenta(1L).numeroCuenta(NUM_CUENTA_16).estatus("ACTIVA").build();
-        Cliente cliente = Cliente.builder().idCliente(10L).curp("PELJ920520HDFRRN09").activo(true).build();
+        Saldo saldo = Saldo.builder().idSaldo(1L).cuenta(cuenta).saldoDisponible(1000.0).saldoContable(1000.0).build();
+        cuenta.setSaldo(saldo);
+        Cliente cliente = Cliente.builder().idCliente(10L).curp("PELJ920520HDFRRN09").correoElectronico("sesion@mail.com").activo(true).build();
         UsuarioLogin usuarioLogin = UsuarioLogin.builder()
                 .idUsuario(100L)
                 .cliente(cliente)
-                .passwordHash(null)
-                .biometricoFacialEmbedding(null)
+                .totpSecret(TEST_TOTP_SECRET)
+                .totpHabilitado(true)
                 .activo(true)
                 .build();
 
@@ -1490,18 +1540,25 @@ class PagoServicioServiceImplTest {
         when(clienteRepository.findByCuentasNumeroCuenta(NUM_CUENTA_16)).thenReturn(Optional.of(cliente));
         when(usuarioLoginRepository.findByClienteIdCliente(10L)).thenReturn(Optional.of(usuarioLogin));
 
-        SesionLogin sesionDistinta = SesionLogin.builder()
-                .tokenSesion("token-totalmente-distinto")
+        SesionLogin sesionExpirada = SesionLogin.builder()
+                .tokenSesion("token-expirado")
                 .activa(true)
+                .ultimoAcceso(LocalDateTime.now().minusMinutes(15))
                 .build();
-        when(sesionLoginRepository.findByUsuarioIdUsuarioAndActivaTrue(100L)).thenReturn(List.of(sesionDistinta));
+        when(sesionLoginRepository.findByUsuarioIdUsuarioAndActivaTrue(100L)).thenReturn(List.of(sesionExpirada));
+        when(ledger.reservar(any())).thenReturn(new Reserva(new BigDecimal("1000.00"), new BigDecimal("850.00")));
+        when(sendTxGateway.ejecutar(anyString(), anyString())).thenReturn(respuestaExito());
+        when(ledger.confirmarExito(any(), any(), any())).thenReturn(new SaldosFinales(new BigDecimal("850.00"), new BigDecimal("850.00")));
 
         PagoServicioRequest req = requestValido();
-        req.setCodigo2fa("token-peticion-no-coincidente");
+        req.setCorreoElectronico("otro@mail.com");
 
-        AutenticacionException ex = assertThrows(AutenticacionException.class,
-                () -> pagoServicioService.procesarPago(req, "clave-idemp-001"));
-        assertEquals(CatalogoCodigoError.AUTENTICACION_2FA_FALLIDA, ex.getCatalogoError());
+        PagoServicioResponse resp = pagoServicioService.procesarPago(req, "clave-idemp-001");
+        assertNotNull(resp);
+        ArgumentCaptor<com.proyecto.servicios.model.email.ComprobantePagoEmailDto> mailCaptor =
+                ArgumentCaptor.forClass(com.proyecto.servicios.model.email.ComprobantePagoEmailDto.class);
+        verify(comprobanteEmailService).enviarComprobantePago(mailCaptor.capture());
+        assertEquals("sesion@mail.com", mailCaptor.getValue().getDestinatarioEmail());
     }
 
     // ------------------------------------------------------------------ helpers
@@ -1514,7 +1571,7 @@ class PagoServicioServiceImplTest {
                 .monto(new BigDecimal("150.00"))
                 .telefono("5512345678")
                 .referencia("25720381")
-                .codigo2fa(EMBEDDING_VALIDO)
+                .codigo2fa(GoogleAuthenticatorUtil.generarCodigoActual(TEST_TOTP_SECRET))
                 .build();
     }
 
@@ -1566,11 +1623,12 @@ class PagoServicioServiceImplTest {
         Cuenta cuenta = Cuenta.builder().idCuenta(1L).numeroCuenta(NUM_CUENTA_16).estatus("ACTIVA").build();
         Saldo saldo = Saldo.builder().idSaldo(1L).cuenta(cuenta).saldoDisponible(saldoDisp).saldoContable(saldoDisp).build();
         cuenta.setSaldo(saldo);
-        Cliente cliente = Cliente.builder().idCliente(10L).curp("PELJ920520HDFRRN09").activo(true).build();
+        Cliente cliente = Cliente.builder().idCliente(10L).curp("PELJ920520HDFRRN09").correoElectronico("titular@gestopagos.com").activo(true).build();
         UsuarioLogin usuarioLogin = UsuarioLogin.builder()
                 .idUsuario(100L)
                 .cliente(cliente)
-                .biometricoFacialEmbedding(EMBEDDING_VALIDO)
+                .totpSecret(TEST_TOTP_SECRET)
+                .totpHabilitado(true)
                 .activo(true)
                 .build();
 

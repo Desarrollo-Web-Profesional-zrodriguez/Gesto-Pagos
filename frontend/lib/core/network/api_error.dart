@@ -11,6 +11,7 @@ class ApiException implements Exception {
     this.origen,
     this.detallesValidacion = const {},
     this.upcPendiente,
+    this.comprobanteRaw,
   });
 
   final String mensaje;
@@ -21,6 +22,7 @@ class ApiException implements Exception {
   final String? origen;
   final Map<String, String> detallesValidacion;
   final String? upcPendiente;
+  final Map<String, dynamic>? comprobanteRaw;
 
   bool get esPendienteConciliacion =>
       statusCode == 202 ||
@@ -55,6 +57,11 @@ class ApiException implements Exception {
           ? data['codigo'] as int
           : int.tryParse(data['codigo']?.toString() ?? '');
 
+      final rawComp = data['comprobante'];
+      final Map<String, dynamic>? comprobanteMap =
+          rawComp is Map ? Map<String, dynamic>.from(rawComp) : null;
+      final compUpc = comprobanteMap?['upc']?.toString();
+
       return ApiException(
         statusCode: statusCode,
         codigo: codigo,
@@ -63,7 +70,10 @@ class ApiException implements Exception {
         origen: data['origen']?.toString(),
         mensaje: mensaje,
         detallesValidacion: detalles,
-        upcPendiente: extraerUpc(mensaje),
+        upcPendiente: (compUpc != null && compUpc.isNotEmpty)
+            ? compUpc
+            : extraerUpc(mensaje),
+        comprobanteRaw: comprobanteMap,
       );
     }
 

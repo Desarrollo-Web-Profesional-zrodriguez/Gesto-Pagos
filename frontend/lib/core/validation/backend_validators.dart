@@ -7,6 +7,9 @@ class BackendValidators {
   static final RegExp _letrasEspacios = RegExp(
     r'^[a-zA-ZáéíóúÁÉÍÓÚñÑ\s]+$',
   );
+  static final RegExp _ubicacionGeografica = RegExp(
+    r'^[a-zA-ZáéíóúÁÉÍÓÚñÑ\s.,-]+$',
+  );
   static final RegExp _calleOColonia = RegExp(
     r'^[a-zA-Z0-9áéíóúÁÉÍÓÚñÑ\s.,-]+$',
   );
@@ -52,7 +55,7 @@ class BackendValidators {
     String? value,
     String campo, {
     int min = 3,
-    int max = 50,
+    int max = 120,
   }) {
     final v = value?.trim() ?? '';
     if (v.isEmpty) return null;
@@ -140,11 +143,28 @@ class BackendValidators {
   }) {
     final v = value?.trim() ?? '';
     if (v.isEmpty) return 'Ingresa ${campo.toLowerCase()}.';
-    if (v.length < 2 || v.length > max) {
-      return '$campo debe tener entre 2 y $max caracteres.';
+    if (v.length < 3 || v.length > max) {
+      return '$campo debe tener entre 3 y $max caracteres.';
     }
     if (v.contains('#') || !_calleOColonia.hasMatch(v)) {
       return '$campo contiene caracteres no válidos (evita usar "#").';
+    }
+    return null;
+  }
+
+  static String? ubicacionGeografica(
+    String? value,
+    String campo, {
+    int min = 3,
+    int max = 100,
+  }) {
+    final v = value?.trim() ?? '';
+    if (v.isEmpty) return 'Ingresa ${campo.toLowerCase()}.';
+    if (v.length < min || v.length > max) {
+      return '$campo debe tener entre $min y $max caracteres.';
+    }
+    if (v.contains('#') || !_ubicacionGeografica.hasMatch(v)) {
+      return '$campo solo admite letras, espacios y signos básicos.';
     }
     return null;
   }
@@ -177,8 +197,8 @@ class BackendValidators {
   static String? empresa(String? value) {
     final v = value?.trim() ?? '';
     if (v.isEmpty) return 'Ingresa el nombre de la empresa o lugar de trabajo.';
-    if (v.length < 2 || v.length > 100) {
-      return 'Debe tener entre 2 y 100 caracteres.';
+    if (v.length < 3 || v.length > 100) {
+      return 'La empresa debe tener entre 3 y 100 caracteres.';
     }
     if (v.contains('#') || !_empresa.hasMatch(v)) {
       return 'Contiene caracteres no permitidos (evita usar "#").';

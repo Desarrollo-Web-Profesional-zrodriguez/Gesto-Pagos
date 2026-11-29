@@ -66,10 +66,12 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [expiredMessage, setExpiredMessage] = useState<string | null>(null);
 
   const sesionRef = useRef<LoginResponseDto | null>(null);
+  const clienteRef = useRef<ClienteDto | null>(null);
   const cuentaRef = useRef<CuentaDto | null>(null);
   const lastRemoteRenewRef = useRef<number>(0);
 
   sesionRef.current = sesion;
+  clienteRef.current = cliente;
   cuentaRef.current = cuentaActiva;
 
   const clearState = useCallback((reason?: string) => {
@@ -84,10 +86,25 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, []);
 
+  const syncSessionUsername = useCallback((nextEmail?: string | null) => {
+    const clean = (nextEmail ?? '').trim().toLowerCase();
+    if (!clean || !sesionRef.current) return;
+    if (sesionRef.current.username.trim().toLowerCase() === clean) return;
+    const updatedSesion: LoginResponseDto = {
+      ...sesionRef.current,
+      username: clean,
+    };
+    sesionRef.current = updatedSesion;
+    setSesion(updatedSesion);
+    writeStoredSession(updatedSesion);
+  }, []);
+
   const cargarPerfilYSaldo = useCallback(
-    async (username: string, preferredNumCuenta?: string) => {
-      const cli = await clienteRepository.consultarPorIdentificador(username);
+    async (identificador: string, preferredNumCuenta?: string) => {
+      const cli = await clienteRepository.consultarPorIdentificador(identificador);
       setCliente(cli);
+      clienteRef.current = cli;
+      syncSessionUsername(cli.correoElectronico);
 
       const cuentas = cli.cuentas ?? [];
       if (cuentas.length === 0) {
@@ -112,7 +129,7 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
       }
     },
-    []
+    [syncSessionUsername]
   );
 
   const resetLocalCountdown = useCallback((loginRes?: LoginResponseDto | null) => {
@@ -126,8 +143,11 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       const check = await authRepository.validarSesion(active.tokenSesion);
       if (check.valida) {
+        if (check.username) {
+          syncSessionUsername(check.username);
+        }
         lastRemoteRenewRef.current = Date.now();
-        resetLocalCountdown(active);
+        resetLocalCountdown(sesionRef.current ?? active);
       } else {
         clearState(check.mensaje || 'Tu sesión expiró por inactividad.');
       }
@@ -136,7 +156,7 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
         clearState(err.message);
       }
     }
-  }, [clearState, resetLocalCountdown]);
+  }, [clearState, resetLocalCountdown, syncSessionUsername]);
 
   useEffect(() => {
     apiClient.configure({
@@ -180,11 +200,26 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
           setLoadingSession(false);
           return;
         }
-        setSesion(stored);
-        sesionRef.current = stored;
-        resetLocalCountdown(stored);
+        const syncedStored: LoginResponseDto =
+          res.username && res.username.trim().length > 0
+            ? { ...stored, username: res.username.trim().toLowerCase() }
+            : stored;
+        writeStoredSession(syncedStored);
+        setSesion(syncedStored);
+        sesionRef.current = syncedStored;
+        resetLocalCountdown(syncedStored);
         lastRemoteRenewRef.current = Date.now();
-        await cargarPerfilYSaldo(stored.username);
+        const lookupId = res.curp || syncedStored.username;
+        try {
+          await cargarPerfilYSaldo(lookupId);
+        } catch (profileErr) {
+          if (
+            profileErr instanceof ApiException &&
+            (profileErr.esSesionExpirada || profileErr.statusCode === 401)
+          ) {
+            if (mounted) clearState();
+          }
+        }
       } catch {
         if (mounted) {
           clearState();
@@ -284,7 +319,12 @@ export const SessionProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const refreshPerfilYSaldo = useCallback(async () => {
     const current = sesionRef.current;
     if (!current) return;
-    await cargarPerfilYSaldo(current.username, cuentaRef.current?.numeroCuenta);
+    const identificador =
+      clienteRef.current?.curp ||
+      cuentaRef.current?.numeroCuenta ||
+      clienteRef.current?.correoElectronico ||
+      current.username;
+    await cargarPerfilYSaldo(identificador, cuentaRef.current?.numeroCuenta);
   }, [cargarPerfilYSaldo]);
 
   const seleccionarCuenta = useCallback(async (cuenta: CuentaDto) => {

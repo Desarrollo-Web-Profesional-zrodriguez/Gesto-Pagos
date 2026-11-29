@@ -3,6 +3,7 @@ package com.proyecto.servicios.model;
 import java.util.Map;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.proyecto.servicios.model.gestopago.transaccion.PagoServicioResponse;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.AllArgsConstructor;
@@ -37,6 +38,9 @@ public class GenericResponse {
 
     @Schema(description = "Detalle de campos invalidos cuando falla la validacion de formato (@Valid)")
     private Map<String, String> detallesValidacion;
+
+    @Schema(description = "Ticket estructurado cuando una operacion de pago fue procesada y rechazada por el proveedor")
+    private PagoServicioResponse comprobante;
 
     public GenericResponse(Integer codigo, String mensaje) {
         this.codigo = codigo;

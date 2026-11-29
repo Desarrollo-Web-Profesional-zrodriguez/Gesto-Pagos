@@ -8,6 +8,7 @@ import 'package:gestopago_app/core/network/dio_client.dart';
 import 'package:gestopago_app/core/network/strict_decimal_json.dart';
 import 'package:gestopago_app/features/auth/data/auth_repository.dart';
 import 'package:gestopago_app/features/catalogo_productos/data/producto_repository.dart';
+import 'package:gestopago_app/features/catalogos_sistema/data/codigo_postal_repository.dart';
 import 'package:gestopago_app/features/clientes/data/cliente_models.dart';
 import 'package:gestopago_app/features/clientes/data/cliente_repository.dart';
 import 'package:gestopago_app/features/pagos/data/pago_repository.dart';
@@ -440,6 +441,75 @@ void main() {
       expect(hist.first.servicio, 'CFE');
       expect(hist.first.producto, 'Pago CFE');
       expect(hist.first.urlLogo, 'https://example.com/cfe.png');
+    });
+
+    test(
+        'CodigoPostalRepository resuelve colonias del CP y ApiException conserva ticket fallido -1 con UPC',
+        () async {
+      final dio =
+          Dio(BaseOptions(baseUrl: 'https://gesto-pagos-api.onrender.com'));
+      dio.httpClientAdapter = _FakeHttpClientAdapter((options) async {
+        if (options.path == '/catalogos/codigos-postales/03100') {
+          return _jsonResponse(200, {
+            'codigoPostal': '03100',
+            'estado': 'Ciudad de México',
+            'municipio': 'Benito Juárez',
+            'pais': 'México',
+            'colonias': ['Del Valle Centro', 'Insurgentes San Borja'],
+          });
+        }
+        return _jsonResponse(502, {
+          'codigo': -1,
+          'codigoGestoPago': '-1',
+          'mensaje': 'No autorizado por la API de GestoPago',
+          'comprobante': {
+            'exitoso': false,
+            'codigo': '-1',
+            'mensaje': 'Pago Fallido · No Autorizado por GestoPago (Código -1)',
+            'detalleProveedor': 'Código -1 (GestoPago): No autorizado',
+            'numAutorizacion': 'NO AUTORIZADO',
+            'upc': 'FAIL987654',
+            'numCuenta': '4555000011112222',
+            'idServicio': 76,
+            'servicio': 'CFE',
+            'idProducto': 205,
+            'producto': 'Pago CFE',
+            'referencia': '25720381',
+            'montoPagado': 150.0,
+            'saldoDisponibleActual': 1000.0,
+            'emailEnviado': true,
+          },
+        });
+      });
+
+      final client = ApiClient(dio: dio);
+      final cpRepo = CodigoPostalRepository(client);
+      final cpInfo = await cpRepo.consultarPorCp('03100');
+      expect(cpInfo.codigoPostal, '03100');
+      expect(cpInfo.estado, 'Ciudad de México');
+      expect(cpInfo.municipio, 'Benito Juárez');
+      expect(cpInfo.colonias, ['Del Valle Centro', 'Insurgentes San Borja']);
+
+      final pagoRepo = PagoRepository(client);
+      await expectLater(
+        pagoRepo.realizarPago(
+          PagoServicioRequestDto(
+            numCuenta: '4555000011112222',
+            idServicio: 76,
+            idProducto: 205,
+            monto: StrictDecimal.parse('150'),
+            referencia: '25720381',
+            codigo2fa: 'tok-01',
+          ),
+          idempotencyKey: 'idem-fail-1',
+        ),
+        throwsA(
+          isA<ApiException>()
+              .having((e) => e.codigoGestoPago, 'codigoGestoPago', '-1')
+              .having((e) => e.upcPendiente, 'upcPendiente', 'FAIL987654')
+              .having((e) => e.comprobanteRaw?['exitoso'], 'exitoso', isFalse),
+        ),
+      );
     });
   });
 }

@@ -17,6 +17,17 @@ void main() {
         BackendValidators.soloLetrasRequerido('Ana #1', 'Nombre'),
         isNotNull,
       );
+      expect(
+        BackendValidators.soloLetrasOpcional(
+          'Carlos Alberto de Jesús María Alejandro',
+          'El segundo nombre',
+        ),
+        isNull,
+      );
+      expect(
+        BackendValidators.soloLetrasOpcional('Al', 'El segundo nombre'),
+        contains('entre 3 y 120'),
+      );
     });
 
     test('valida CURP y RFC oficiales', () {
@@ -46,7 +57,7 @@ void main() {
       );
     });
 
-    test('rechaza numeral (#) en calle, numeroExterior y empresa', () {
+    test('rechaza numeral (#) y exige minimo 3 caracteres en calle, colonia, ubicacion y empresa', () {
       expect(
         BackendValidators.calleOColonia(
           'Av. Reforma Norte 10',
@@ -56,8 +67,20 @@ void main() {
         isNull,
       );
       expect(
+        BackendValidators.calleOColonia('Av', 'La calle', max: 150),
+        contains('entre 3'),
+      );
+      expect(
         BackendValidators.calleOColonia('Calle #10', 'La calle', max: 150),
         isNotNull,
+      );
+      expect(
+        BackendValidators.ubicacionGeografica('Benito Juárez', 'El municipio'),
+        isNull,
+      );
+      expect(
+        BackendValidators.ubicacionGeografica('AB', 'El municipio'),
+        contains('entre 3'),
       );
       expect(
         BackendValidators.numeroDomicilio(
@@ -76,6 +99,7 @@ void main() {
         isNotNull,
       );
       expect(BackendValidators.empresa('Grupo Alfa, S.A.'), isNull);
+      expect(BackendValidators.empresa('AB'), contains('entre 3'));
       expect(BackendValidators.empresa('Empresa #1'), isNotNull);
     });
 

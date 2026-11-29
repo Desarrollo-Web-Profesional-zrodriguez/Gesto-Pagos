@@ -1,9 +1,13 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gestopago_app/app/theme/app_theme.dart';
 import 'package:gestopago_app/core/biometrics/face_embedding_provider.dart';
 import 'package:gestopago_app/core/validation/backend_validators.dart';
 import 'package:gestopago_app/core/widgets/app_feedback.dart';
+import 'package:gestopago_app/features/auth/data/auth_repository.dart';
 import 'package:gestopago_app/features/auth/presentation/session_controller.dart';
 import 'package:gestopago_app/features/clientes/data/cliente_models.dart';
 import 'package:gestopago_app/features/clientes/presentation/cliente_edit_screen.dart';
@@ -182,6 +186,10 @@ class PerfilTab extends ConsumerWidget {
           ),
         ),
         const SizedBox(height: 12),
+        _GoogleAuthenticatorCard(
+          totpActivo: session.tieneGoogleAuthenticator,
+        ),
+        const SizedBox(height: 12),
         _FacialSecurityCard(biometriaActiva: session.tieneBiometriaFacial),
         const SizedBox(height: 12),
         Card(
@@ -315,6 +323,358 @@ class PerfilTab extends ConsumerWidget {
           label: const Text('Cerrar sesión'),
         ),
       ],
+    );
+  }
+}
+
+class _GoogleAuthenticatorCard extends ConsumerStatefulWidget {
+  const _GoogleAuthenticatorCard({required this.totpActivo});
+
+  final bool totpActivo;
+
+  @override
+  ConsumerState<_GoogleAuthenticatorCard> createState() =>
+      _GoogleAuthenticatorCardState();
+}
+
+class _GoogleAuthenticatorCardState
+    extends ConsumerState<_GoogleAuthenticatorCard> {
+  TotpConfigResultDto? _setupData;
+  final _codigoCtrl = TextEditingController();
+  bool _loading = false;
+  Object? _error;
+
+  @override
+  void dispose() {
+    _codigoCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<String?> _promptPassword({
+    required String title,
+    required String subtitle,
+  }) {
+    return showDialog<String>(
+      context: context,
+      builder: (_) => _PasswordConfirmDialog(
+        title: title,
+        subtitle: subtitle,
+      ),
+    );
+  }
+
+  Future<void> _iniciarConfiguracion() async {
+    setState(() => _error = null);
+    final password = await _promptPassword(
+      title: widget.totpActivo
+          ? 'Editar Google Authenticator'
+          : 'Configurar Google Authenticator',
+      subtitle:
+          'Confirma tu contraseña actual para generar tu código QR personal de Google Authenticator.',
+    );
+    if (password == null || !mounted) return;
+
+    setState(() => _loading = true);
+    try {
+      final res = await ref
+          .read(sessionControllerProvider.notifier)
+          .generarGoogleAuthenticator(passwordActual: password);
+      if (!mounted) return;
+      _codigoCtrl.clear();
+      setState(() => _setupData = res);
+    } catch (e) {
+      if (mounted) setState(() => _error = e);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _confirmarActivacion() async {
+    final code = _codigoCtrl.text.replaceAll(RegExp(r'\D'), '');
+    if (code.length != 6) {
+      setState(() {
+        _error =
+            'Ingresa exactamente los 6 dígitos generados por Google Authenticator.';
+      });
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final res = await ref
+          .read(sessionControllerProvider.notifier)
+          .activarGoogleAuthenticator(codigoTotp: code);
+      if (!mounted) return;
+      setState(() => _setupData = null);
+      _codigoCtrl.clear();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(res.mensaje),
+        ),
+      );
+    } catch (e) {
+      if (mounted) setState(() => _error = e);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _desactivar() async {
+    setState(() => _error = null);
+    final password = await _promptPassword(
+      title: 'Desactivar Google Authenticator',
+      subtitle:
+          'Confirma tu contraseña actual. Recuerda que deberás volver a activarlo en tu perfil para poder comprar.',
+    );
+    if (password == null || !mounted) return;
+
+    setState(() => _loading = true);
+    try {
+      final res = await ref
+          .read(sessionControllerProvider.notifier)
+          .desactivarGoogleAuthenticator(passwordActual: password);
+      if (!mounted) return;
+      setState(() => _setupData = null);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(res.mensaje),
+        ),
+      );
+    } catch (e) {
+      if (mounted) setState(() => _error = e);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Uint8List? _decodeQrPng(String? dataUri) {
+    if (dataUri == null || !dataUri.contains(',')) return null;
+    try {
+      return base64Decode(dataUri.split(',').last);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final qrBytes = _decodeQrPng(_setupData?.qrDataUri);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: widget.totpActivo
+                        ? AppColors.emeraldSoft
+                        : AppColors.amberSoft,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    Icons.phonelink_lock_outlined,
+                    color: widget.totpActivo
+                        ? AppColors.accent
+                        : AppColors.warning,
+                    size: 20,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Google Authenticator (2FA)',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.primary,
+                        ),
+                      ),
+                      Text(
+                        'Requerido para autorizar compras y pagos',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: AppColors.mutedText,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: widget.totpActivo
+                        ? AppColors.emeraldSoft
+                        : AppColors.amberSoft,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    widget.totpActivo ? 'Activo' : 'Pendiente',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: widget.totpActivo
+                          ? const Color(0xFF047857)
+                          : const Color(0xFF92400E),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              widget.totpActivo
+                  ? 'Tus compras se autorizan exclusivamente con el código temporal de 6 dígitos de Google Authenticator.'
+                  : 'Activa Google Authenticator dentro de tu perfil escaneando el código QR o ingresando la clave manual para poder comprar.',
+              style: const TextStyle(
+                fontSize: 12.5,
+                color: AppColors.mutedText,
+              ),
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              ErrorBanner(
+                error: _error!,
+                onDismiss: () => setState(() => _error = null),
+              ),
+            ],
+            if (_setupData != null) ...[
+              const SizedBox(height: 14),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (qrBytes != null)
+                      Center(
+                        child: Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: Image.memory(
+                            qrBytes,
+                            width: 180,
+                            height: 180,
+                            fit: BoxFit.contain,
+                          ),
+                        ),
+                      ),
+                    if (_setupData!.secret != null) ...[
+                      const SizedBox(height: 12),
+                      const Text(
+                        'Clave manual para Google Authenticator:',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.mutedText,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      CopyChip(
+                        value: _setupData!.secret,
+                        displayLabel:
+                            _setupData!.secretFormateado ?? _setupData!.secret,
+                        copyLabel: 'Clave secreta Google Authenticator',
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _codigoCtrl,
+                      keyboardType: TextInputType.number,
+                      maxLength: 6,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      decoration: const InputDecoration(
+                        labelText: 'Código de 6 dígitos de Google Authenticator',
+                        counterText: '',
+                        hintText: '000000',
+                        prefixIcon: Icon(Icons.pin_outlined),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: _loading
+                                ? null
+                                : () => setState(() => _setupData = null),
+                            child: const Text('Cancelar'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: _loading ? null : _confirmarActivacion,
+                            child: Text(
+                              _loading ? 'Verificando...' : 'Activar 2FA',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ] else ...[
+              const SizedBox(height: 14),
+              if (!widget.totpActivo)
+                FilledButton.icon(
+                  onPressed: _loading ? null : _iniciarConfiguracion,
+                  icon: const Icon(Icons.qr_code_2_rounded, size: 19),
+                  label: Text(
+                    _loading
+                        ? 'Generando QR...'
+                        : 'Configurar Google Authenticator',
+                  ),
+                )
+              else
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _loading ? null : _iniciarConfiguracion,
+                        icon: const Icon(Icons.refresh, size: 18),
+                        label: const Text('Editar QR'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.danger,
+                          side: const BorderSide(color: AppColors.danger),
+                        ),
+                        onPressed: _loading ? null : _desactivar,
+                        icon: const Icon(Icons.link_off, size: 18),
+                        label: const Text('Desactivar'),
+                      ),
+                    ),
+                  ],
+                ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

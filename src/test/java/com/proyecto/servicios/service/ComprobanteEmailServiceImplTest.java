@@ -81,6 +81,7 @@ class ComprobanteEmailServiceImplTest {
         assertTrue(html.contains("100016171"));
         assertTrue(html.contains("100.00"));
         assertTrue(html.contains("Telcel"));
+        assertTrue(html.contains("Aclaraciones y Soporte:"));
         assertTrue(html.contains("Conserva tu comprobante"));
         assertTrue(html.contains("PAGO EXITOSO"));
     }
@@ -192,5 +193,65 @@ class ComprobanteEmailServiceImplTest {
         assertNotNull(result);
         assertFalse(result.isEnviado());
         assertTrue(result.getMensaje().contains("No hay correo"));
+    }
+
+    @Test
+    @DisplayName("Escenario 3: Ticket de pago fallido (exitoso=false, codigo=-1) incluye UPC, codigo -1 y aviso de saldo intacto")
+    void testGenerarHtmlComprobante_PagoFallidoMenosUno() {
+        ComprobantePagoEmailDto dto = ComprobantePagoEmailDto.builder()
+                .destinatarioEmail("cliente@example.com")
+                .servicio("CFE")
+                .producto("Pago CFE")
+                .upc("UPC9876543")
+                .numCuenta("8324433882000000")
+                .referencia("25720381")
+                .montoPagado(new BigDecimal("150.00"))
+                .saldoDisponibleActual(new BigDecimal("1000.00"))
+                .exitoso(false)
+                .codigoRespuesta("-1")
+                .motivoRechazo("Código -1 (GestoPago): No autorizado")
+                .tipoFront(2)
+                .build();
+
+        String html = comprobanteEmailService.generarHtmlComprobante(dto);
+
+        assertNotNull(html);
+        assertTrue(html.contains("PAGO FALLIDO"));
+        assertTrue(html.contains("UPC9876543"));
+        assertTrue(html.contains("-1"));
+        assertTrue(html.contains("Sin Cargo Aplicado"));
+        assertTrue(html.contains("Retenci&oacute;n liberada"));
+        assertTrue(html.contains("Aclaraciones y Soporte:"));
+        assertTrue(html.contains("55 5727 0000"));
+        int ocurrenciasNoAutorizado = html.toUpperCase().split("NO AUTORIZAD", -1).length - 1;
+        assertEquals(1, ocurrenciasNoAutorizado, "NO AUTORIZADO solo debe mostrarse una vez en el ticket fallido");
+    }
+
+    @Test
+    @DisplayName("Sintetiza volcado tecnico validIPS / IP_OCULTA de GestoPago en un mensaje ejecutivo de una linea")
+    void testGenerarHtmlComprobante_SintetizaVolcadoTecnicoValidIps() {
+        String rawDump = "Código 55 (GestoPago): {validationCompleted=false, codigoDispositivo=GPS83-TPV-99, "
+                + "IP=187.243.48.32, isValid=false, validIPS=(83): [[189.203.1.1],[189.203.1.2]], "
+                + "message=Origen Valido, idDistribuidor=83}";
+        ComprobantePagoEmailDto dto = ComprobantePagoEmailDto.builder()
+                .destinatarioEmail("cliente@example.com")
+                .servicio("CFE")
+                .producto("Recibo CFE")
+                .upc("UPC5511223")
+                .numCuenta("8324433882000000")
+                .referencia("25720381")
+                .montoPagado(new BigDecimal("150.00"))
+                .exitoso(false)
+                .codigoRespuesta("55")
+                .motivoRechazo(rawDump)
+                .tipoFront(2)
+                .build();
+
+        String html = comprobanteEmailService.generarHtmlComprobante(dto);
+
+        assertFalse(html.contains("validIPS"));
+        assertFalse(html.contains("IP_OCULTA"));
+        assertFalse(html.contains("validationCompleted"));
+        assertTrue(html.contains("Origen de conexi"));
     }
 }

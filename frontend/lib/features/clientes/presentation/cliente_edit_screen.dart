@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gestopago_app/app/theme/app_theme.dart';
+import 'package:gestopago_app/core/constants/money_catalogs.dart';
 import 'package:gestopago_app/core/network/strict_decimal_json.dart';
 import 'package:gestopago_app/core/validation/backend_validators.dart';
 import 'package:gestopago_app/core/widgets/app_feedback.dart';
 import 'package:gestopago_app/core/widgets/modern_selectors.dart';
+import 'package:gestopago_app/features/catalogos_sistema/data/codigo_postal_repository.dart';
 import 'package:gestopago_app/features/catalogos_sistema/data/nacionalidad_repository.dart';
 import 'package:gestopago_app/features/clientes/data/cliente_models.dart';
 import 'package:gestopago_app/features/clientes/data/cliente_repository.dart';
@@ -48,14 +50,16 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
   late final TextEditingController _correoCtrl;
   late final TextEditingController _telMovilCtrl;
   late final TextEditingController _telAltCtrl;
-  late final TextEditingController _ocupacionCtrl;
+  late String? _ocupacionSeleccionada;
   late final TextEditingController _empresaCtrl;
-  late final TextEditingController _ingresoCtrl;
-  late final TextEditingController _saldoRefCtrl;
+  late String _ingresoMensual;
+
   late final TextEditingController _calleCtrl;
   late final TextEditingController _numExtCtrl;
   late final TextEditingController _numIntCtrl;
-  late final TextEditingController _coloniaCtrl;
+  late String? _coloniaSeleccionada;
+  List<String> _coloniasCp = const [];
+  bool _loadingCp = false;
   late final TextEditingController _municipioCtrl;
   late final TextEditingController _estadoCtrl;
   late final TextEditingController _cpCtrl;
@@ -76,7 +80,9 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
 
   static String _normalizeSexo(String raw) {
     final norm = raw.trim().toLowerCase();
-    if (norm == 'femenino') return 'Femenino';
+    if (norm == 'femenino' || norm == 'm' && raw.length == 1) {
+      return norm == 'femenino' ? 'Femenino' : 'Masculino';
+    }
     return 'Masculino';
   }
 
@@ -107,23 +113,60 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
     _correoCtrl = TextEditingController(text: c.correoElectronico);
     _telMovilCtrl = TextEditingController(text: c.telefonoMovil);
     _telAltCtrl = TextEditingController(text: c.telefonoAlternativo ?? '');
-    _ocupacionCtrl = TextEditingController(text: c.ocupacion);
+    final ocuIni = c.ocupacion.trim();
+    _ocupacionSeleccionada = ocuIni.isNotEmpty ? ocuIni : null;
     _empresaCtrl = TextEditingController(text: c.empresa);
-    _ingresoCtrl = TextEditingController(
-      text: StrictDecimal.fromDouble(c.ingresoMensual).toStrictLiteral(),
-    );
-    final saldoActual = c.cuentaPrincipal?.saldo?.saldoDisponible ?? 0.0;
-    _saldoRefCtrl = TextEditingController(
-      text: StrictDecimal.fromDouble(saldoActual).toStrictLiteral(),
-    );
+    _ingresoMensual = StrictDecimal.fromDouble(
+      c.ingresoMensual > 0 ? c.ingresoMensual : 10000.0,
+    ).toStrictLiteral();
+
     _calleCtrl = TextEditingController(text: dom?.calle ?? '');
     _numExtCtrl = TextEditingController(text: dom?.numeroExterior ?? '');
     _numIntCtrl = TextEditingController(text: dom?.numeroInterior ?? '');
-    _coloniaCtrl = TextEditingController(text: dom?.colonia ?? '');
+    final colIni = (dom?.colonia ?? '').trim();
+    _coloniaSeleccionada = colIni.isNotEmpty ? colIni : null;
     _municipioCtrl = TextEditingController(text: dom?.municipio ?? '');
     _estadoCtrl = TextEditingController(text: dom?.estado ?? '');
-    _cpCtrl = TextEditingController(text: dom?.codigoPostal ?? '');
-    _paisCtrl = TextEditingController(text: dom?.pais ?? 'Mexico');
+    _cpCtrl = TextEditingController(text: (dom?.codigoPostal ?? '').trim());
+    _paisCtrl = TextEditingController(
+      text: (dom?.pais ?? '').trim().isNotEmpty ? dom!.pais : 'México',
+    );
+
+    if (RegExp(r'^\d{5}$').hasMatch(_cpCtrl.text)) {
+      Future.microtask(() => _cargarColoniasCp(_cpCtrl.text));
+    }
+  }
+
+  Future<void> _cargarColoniasCp(String cp) async {
+    setState(() => _loadingCp = true);
+    try {
+      final info =
+          await ref.read(codigoPostalRepositoryProvider).consultarPorCp(cp);
+      if (!mounted) return;
+      setState(() {
+        _coloniasCp = info.colonias;
+        if (_estadoCtrl.text.trim().isEmpty && info.estado.isNotEmpty) {
+          _estadoCtrl.text = info.estado;
+        }
+        if (_municipioCtrl.text.trim().isEmpty && info.municipio.isNotEmpty) {
+          _municipioCtrl.text = info.municipio;
+        }
+        if (_coloniaSeleccionada != null &&
+            !info.colonias.contains(_coloniaSeleccionada)) {
+          final match = info.colonias.where(
+            (c) =>
+                c.toLowerCase() == _coloniaSeleccionada!.trim().toLowerCase(),
+          );
+          if (match.isNotEmpty) {
+            _coloniaSeleccionada = match.first;
+          }
+        }
+      });
+    } catch (_) {
+      // Conserva la colonia registrada del cliente si no hay red
+    } finally {
+      if (mounted) setState(() => _loadingCp = false);
+    }
   }
 
   @override
@@ -138,14 +181,10 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
       _correoCtrl,
       _telMovilCtrl,
       _telAltCtrl,
-      _ocupacionCtrl,
       _empresaCtrl,
-      _ingresoCtrl,
-      _saldoRefCtrl,
       _calleCtrl,
       _numExtCtrl,
       _numIntCtrl,
-      _coloniaCtrl,
       _municipioCtrl,
       _estadoCtrl,
       _cpCtrl,
@@ -178,15 +217,15 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
         calle: _calleCtrl.text,
         numeroExterior: _numExtCtrl.text,
         numeroInterior: _numIntCtrl.text,
-        colonia: _coloniaCtrl.text,
+        colonia: _coloniaSeleccionada ?? '',
         municipio: _municipioCtrl.text,
         estado: _estadoCtrl.text,
         codigoPostal: _cpCtrl.text,
         pais: _paisCtrl.text,
       );
 
-      final idNac =
-          _nacionalidadSeleccionada?.idNacionalidad ?? widget.cliente.idNacionalidad;
+      final idNac = _nacionalidadSeleccionada?.idNacionalidad ??
+          widget.cliente.idNacionalidad;
       final nacNombre =
           _nacionalidadSeleccionada?.gentilicio ?? widget.cliente.nacionalidad;
 
@@ -211,10 +250,10 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
             telefonoMovil: _telMovilCtrl.text,
             telefonoAlternativo: _telAltCtrl.text,
             domicilio: dom,
-            ocupacion: _ocupacionCtrl.text,
+            ocupacion: _ocupacionSeleccionada ?? '',
             empresa: _empresaCtrl.text,
-            ingresoMensual: StrictDecimal.parse(_ingresoCtrl.text),
-            saldoInicial: StrictDecimal.parse(_saldoRefCtrl.text),
+            ingresoMensual: StrictDecimal.parse(_ingresoMensual),
+            saldoInicial: StrictDecimal.parse('0.00'),
             password: _passwordCtrl.text,
           ),
         );
@@ -235,9 +274,9 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
             telefonoMovil: _telMovilCtrl.text,
             telefonoAlternativo: _telAltCtrl.text,
             domicilio: dom,
-            ocupacion: _ocupacionCtrl.text,
+            ocupacion: _ocupacionSeleccionada ?? '',
             empresa: _empresaCtrl.text,
-            ingresoMensual: StrictDecimal.parse(_ingresoCtrl.text),
+            ingresoMensual: StrictDecimal.parse(_ingresoMensual),
           ),
         );
       }
@@ -256,9 +295,55 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
     }
   }
 
+  List<SelectOption<String>> _buildColoniaOptions() {
+    final cp = _cpCtrl.text.trim();
+    if (_coloniasCp.isNotEmpty) {
+      final list = _coloniasCp
+          .map(
+            (c) => SelectOption<String>(
+              value: c,
+              label: c,
+              badge: cp.isNotEmpty ? 'C.P. $cp' : null,
+            ),
+          )
+          .toList();
+      if (_coloniaSeleccionada != null &&
+          _coloniaSeleccionada!.isNotEmpty &&
+          !_coloniasCp.contains(_coloniaSeleccionada)) {
+        list.insert(
+          0,
+          SelectOption<String>(
+            value: _coloniaSeleccionada!,
+            label: _coloniaSeleccionada!,
+            badge: 'Actual',
+          ),
+        );
+      }
+      return list;
+    }
+    if (_coloniaSeleccionada != null && _coloniaSeleccionada!.isNotEmpty) {
+      return [
+        SelectOption<String>(
+          value: _coloniaSeleccionada!,
+          label: _coloniaSeleccionada!,
+          badge: 'Actual',
+        ),
+      ];
+    }
+    return const [];
+  }
+
   @override
   Widget build(BuildContext context) {
     final nacionalidadesAsync = ref.watch(nacionalidadesCatalogProvider);
+    final ocupacionOptions = buildOcupacionSelectOptions(
+      currentValue: _ocupacionSeleccionada,
+    );
+    final ingresoOptions = buildMoneySelectOptions(
+      kIngresoMensualPresets,
+      currentValue: _ingresoMensual,
+    );
+    final coloniaOptions = _buildColoniaOptions();
 
     return Scaffold(
       appBar: AppBar(
@@ -280,6 +365,7 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
       ),
       body: Form(
         key: _formKey,
+        autovalidateMode: AutovalidateMode.onUserInteraction,
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
@@ -322,8 +408,8 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
                         ),
                         child: Text(
                           _fullReplaceMode
-                              ? 'Actualiza el expediente completo incluyendo verificación fiscal, saldo de referencia y nueva contraseña.'
-                              : 'Modifica datos personales, contacto, actividad laboral y domicilio conservando CURP, RFC y contraseña actuales.',
+                              ? 'Actualiza el expediente completo incluyendo verificación fiscal y nueva contraseña.'
+                              : 'Modifica tus datos con validación en vivo. El código postal y estado permanecen protegidos; selecciona tu colonia dentro del C.P. registrado.',
                           style: TextStyle(
                             fontSize: 12,
                             color: _fullReplaceMode
@@ -380,26 +466,32 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
                 ],
                 TextFormField(
                   controller: _nombreCtrl,
-                  decoration: const InputDecoration(labelText: 'Primer nombre *'),
+                  decoration: const InputDecoration(
+                    labelText: 'Primer nombre (mín. 3 caracteres) *',
+                  ),
                   validator: (v) =>
                       BackendValidators.soloLetrasRequerido(v, 'El nombre'),
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _segundoNombreCtrl,
+                  maxLength: 120,
                   decoration: const InputDecoration(
-                    labelText: 'Segundo nombre (opcional)',
+                    labelText: 'Segundo(s) nombre(s) (opcional)',
+                    hintText: 'Ej. Carlos Alberto',
+                    counterText: '',
                   ),
                   validator: (v) => BackendValidators.soloLetrasOpcional(
                     v,
                     'El segundo nombre',
+                    max: 120,
                   ),
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _paternoCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Apellido paterno *',
+                    labelText: 'Apellido paterno (mín. 3 caracteres) *',
                   ),
                   validator: (v) => BackendValidators.soloLetrasRequerido(
                     v,
@@ -410,7 +502,7 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
                 TextFormField(
                   controller: _maternoCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Apellido materno *',
+                    labelText: 'Apellido materno (mín. 3 caracteres) *',
                   ),
                   validator: (v) => BackendValidators.soloLetrasRequerido(
                     v,
@@ -559,33 +651,46 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
               icon: Icons.work_outline,
               title: 'Perfil Laboral e Ingresos',
               children: [
-                TextFormField(
-                  controller: _ocupacionCtrl,
-                  decoration: const InputDecoration(labelText: 'Ocupación *'),
-                  validator: (v) => BackendValidators.soloLetrasRequerido(
-                    v,
-                    'La ocupación',
-                    min: 3,
-                    max: 100,
-                  ),
+                ModernSelectField<String>(
+                  label: 'Ocupación / Profesión *',
+                  sheetTitle: 'Selecciona tu ocupación',
+                  placeholder: 'Selecciona una ocupación',
+                  leadingIcon: Icons.work_outline,
+                  searchable: true,
+                  searchHint: 'Buscar ocupación o sector...',
+                  value: _ocupacionSeleccionada,
+                  options: ocupacionOptions,
+                  onChanged: (val) =>
+                      setState(() => _ocupacionSeleccionada = val),
+                  validator: (v) {
+                    if (v == null || v.trim().isEmpty) {
+                      return 'Selecciona tu ocupación o profesión.';
+                    }
+                    return BackendValidators.soloLetrasRequerido(
+                      v,
+                      'La ocupación',
+                      min: 3,
+                      max: 100,
+                    );
+                  },
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _empresaCtrl,
-                  decoration: const InputDecoration(labelText: 'Empresa *'),
+                  decoration: const InputDecoration(
+                    labelText: 'Empresa (mín. 3 caracteres) *',
+                  ),
                   validator: BackendValidators.empresa,
                 ),
                 const SizedBox(height: 12),
-                TextFormField(
-                  controller: _ingresoCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(
-                    labelText: 'Ingreso mensual *',
-                    prefixText: r'$ ',
-                    suffixText: 'MXN',
-                  ),
+                ModernSelectField<String>(
+                  label: 'Ingreso mensual *',
+                  sheetTitle: 'Selecciona tu ingreso mensual',
+                  leadingIcon: Icons.payments_outlined,
+                  mono: true,
+                  value: _ingresoMensual,
+                  options: ingresoOptions,
+                  onChanged: (val) => setState(() => _ingresoMensual = val),
                   validator: (v) => BackendValidators.montoDecimal(
                     v,
                     'El ingreso mensual',
@@ -596,14 +701,46 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
             ),
             const SizedBox(height: 12),
 
-            // Sección 4: Domicilio Residencial
+            // Sección 4: Domicilio Residencial (CP y Estado fijos, Colonia del CP editable)
             _EditSectionCard(
               icon: Icons.location_on_outlined,
               title: 'Domicilio Residencial',
               children: [
+                Container(
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: AppColors.background,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.lock_outline,
+                        size: 15,
+                        color: AppColors.mutedText,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Código postal ${_cpCtrl.text} y entidad protegidos; puedes editar calle, números y colonia de este C.P.',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: AppColors.mutedText,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
                 TextFormField(
                   controller: _calleCtrl,
-                  decoration: const InputDecoration(labelText: 'Calle *'),
+                  decoration: const InputDecoration(
+                    labelText: 'Calle (mín. 3 caracteres, sin "#") *',
+                  ),
                   validator: (v) =>
                       BackendValidators.calleOColonia(v, 'La calle', max: 150),
                 ),
@@ -640,11 +777,22 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                TextFormField(
-                  controller: _coloniaCtrl,
-                  decoration: const InputDecoration(labelText: 'Colonia *'),
-                  validator: (v) => BackendValidators.calleOColonia(
-                    v,
+                ModernSelectField<String>(
+                  label: 'Colonia (del C.P. ${_cpCtrl.text}) *',
+                  sheetTitle: 'Selecciona tu colonia (C.P. ${_cpCtrl.text})',
+                  placeholder: _loadingCp
+                      ? 'Consultando colonias...'
+                      : 'Selecciona una colonia de tu C.P.',
+                  leadingIcon: Icons.location_city_outlined,
+                  enabled: !(_loadingCp && coloniaOptions.isEmpty),
+                  searchable: coloniaOptions.length > 6,
+                  searchHint: 'Buscar colonia de este C.P....',
+                  value: _coloniaSeleccionada,
+                  options: coloniaOptions,
+                  onChanged: (val) =>
+                      setState(() => _coloniaSeleccionada = val),
+                  validator: (val) => BackendValidators.calleOColonia(
+                    val,
                     'La colonia',
                     max: 100,
                   ),
@@ -652,24 +800,32 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _municipioCtrl,
+                  readOnly: true,
                   decoration: const InputDecoration(
-                    labelText: 'Municipio / Alcaldía *',
+                    labelText: 'Municipio / Alcaldía (fijo por C.P.)',
+                    filled: true,
+                    suffixIcon: Icon(Icons.lock_outline, size: 18),
                   ),
-                  validator: (v) => BackendValidators.soloLetrasRequerido(
+                  validator: (v) => BackendValidators.ubicacionGeografica(
                     v,
                     'El municipio',
-                    min: 2,
+                    min: 3,
                     max: 100,
                   ),
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _estadoCtrl,
-                  decoration: const InputDecoration(labelText: 'Estado *'),
-                  validator: (v) => BackendValidators.soloLetrasRequerido(
+                  readOnly: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Estado (fijo por C.P.)',
+                    filled: true,
+                    suffixIcon: Icon(Icons.lock_outline, size: 18),
+                  ),
+                  validator: (v) => BackendValidators.ubicacionGeografica(
                     v,
                     'El estado',
-                    min: 2,
+                    min: 3,
                     max: 100,
                   ),
                 ),
@@ -679,14 +835,11 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
                     Expanded(
                       child: TextFormField(
                         controller: _cpCtrl,
-                        keyboardType: TextInputType.number,
-                        maxLength: 5,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                        ],
+                        readOnly: true,
                         decoration: const InputDecoration(
-                          labelText: 'Código Postal *',
-                          counterText: '',
+                          labelText: 'Código Postal (fijo)',
+                          filled: true,
+                          suffixIcon: Icon(Icons.lock_outline, size: 18),
                         ),
                         validator: BackendValidators.codigoPostal,
                       ),
@@ -695,11 +848,16 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
                     Expanded(
                       child: TextFormField(
                         controller: _paisCtrl,
-                        decoration: const InputDecoration(labelText: 'País *'),
-                        validator: (v) => BackendValidators.soloLetrasRequerido(
+                        readOnly: true,
+                        decoration: const InputDecoration(
+                          labelText: 'País (fijo)',
+                          filled: true,
+                          suffixIcon: Icon(Icons.lock_outline, size: 18),
+                        ),
+                        validator: (v) => BackendValidators.ubicacionGeografica(
                           v,
                           'El país',
-                          min: 2,
+                          min: 3,
                           max: 50,
                         ),
                       ),
@@ -737,23 +895,6 @@ class _ClienteEditScreenState extends ConsumerState<ClienteEditScreen> {
                       counterText: '',
                     ),
                     validator: BackendValidators.rfc,
-                  ),
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _saldoRefCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(
-                      decimal: true,
-                    ),
-                    decoration: const InputDecoration(
-                      labelText: 'Saldo de referencia *',
-                      prefixText: r'$ ',
-                      suffixText: 'MXN',
-                    ),
-                    validator: (v) => BackendValidators.montoDecimal(
-                      v,
-                      'El saldo de referencia',
-                      min: 0.0,
-                    ),
                   ),
                   const SizedBox(height: 12),
                   TextFormField(
@@ -829,27 +970,19 @@ class _EditSectionCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                Container(
-                  width: 32,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    color: AppColors.skySoft,
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  child: Icon(icon, size: 17, color: AppColors.secondary),
-                ),
-                const SizedBox(width: 10),
+                Icon(icon, size: 18, color: AppColors.secondary),
+                const SizedBox(width: 8),
                 Text(
                   title,
                   style: const TextStyle(
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w800,
-                    fontSize: 14,
                     color: AppColors.primary,
                   ),
                 ),
               ],
             ),
-            const Divider(height: 22, color: Color(0xFFF1F5F9)),
+            const Divider(height: 20, color: Color(0xFFF1F5F9)),
             ...children,
           ],
         ),

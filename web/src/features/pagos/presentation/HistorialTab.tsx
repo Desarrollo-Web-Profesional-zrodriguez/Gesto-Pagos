@@ -25,8 +25,12 @@ import {
 } from '../../../core/components/UiPrimitives';
 import { StrictDecimal } from '../../../core/network/strictDecimal';
 import { useSession } from '../../../core/session/SessionContext';
-import { formatFecha, formatMxn } from '../../../core/utils/formatters';
-import { BackendValidators } from '../../../core/validation/backendValidators';
+import {
+  formatFecha,
+  formatMxn,
+  resolverLeyendaComprobante,
+  sintetizarRespuestaProveedor,
+} from '../../../core/utils/formatters';
 import {
   PagoEstatusResponseDto,
   pagoRepository,
@@ -34,7 +38,7 @@ import {
 } from '../data/pagoRepository';
 
 export const HistorialTab: React.FC = () => {
-  const { cliente, cuentaActiva, refreshPerfilYSaldo } = useSession();
+  const { sesion, cliente, cuentaActiva, refreshPerfilYSaldo } = useSession();
   const { notify } = useToast();
 
   const [items, setItems] = useState<TransaccionHistorialDto[]>([]);
@@ -46,10 +50,11 @@ export const HistorialTab: React.FC = () => {
   const [selectedTx, setSelectedTx] = useState<TransaccionHistorialDto | null>(null);
   const [liveStatus, setLiveStatus] = useState<PagoEstatusResponseDto | null>(null);
   const [checkingLive, setCheckingLive] = useState(false);
-  const [emailDest, setEmailDest] = useState('');
   const [emailDestError, setEmailDestError] = useState<string | null>(null);
   const [sendingEmail, setSendingEmail] = useState(false);
   const [emailSentMsg, setEmailSentMsg] = useState<string | null>(null);
+
+  const correoSesion = (cliente?.correoElectronico || sesion?.username || '').trim();
 
   const cargarHistorial = async () => {
     if (!cuentaActiva?.numeroCuenta) {
@@ -126,7 +131,6 @@ export const HistorialTab: React.FC = () => {
   const openDetalle = (tx: TransaccionHistorialDto) => {
     setSelectedTx(tx);
     setLiveStatus(null);
-    setEmailDest(cliente?.correoElectronico ?? '');
     setEmailDestError(null);
     setEmailSentMsg(null);
   };
@@ -153,16 +157,16 @@ export const HistorialTab: React.FC = () => {
   const handleResendEmail = async (e: React.FormEvent, tx: TransaccionHistorialDto) => {
     e.preventDefault();
     setEmailSentMsg(null);
-    const mailErr = BackendValidators.email(emailDest, true);
-    if (mailErr) {
-      setEmailDestError(mailErr);
+    if (!correoSesion) {
+      setEmailDestError('No se encontró un correo electrónico activo en tu sesión.');
       return;
     }
     setEmailDestError(null);
     setSendingEmail(true);
     try {
+      const esExitoso = (tx.estatus ?? '').toUpperCase() === 'EXITOSA';
       const res = await pagoRepository.enviarComprobanteEmail({
-        destinatarioEmail: emailDest.trim(),
+        destinatarioEmail: correoSesion,
         destinatarioNombre: cliente?.nombreCompleto ?? cliente?.nombre,
         numAutorizacion: tx.numAutorizacion,
         idTx: tx.idTxGestoPago,
@@ -176,15 +180,20 @@ export const HistorialTab: React.FC = () => {
         referencia: tx.referencia,
         montoPagado: tx.monto !== undefined ? StrictDecimal.fromNumber(tx.monto) : undefined,
         comision: tx.comision !== undefined ? StrictDecimal.fromNumber(tx.comision) : undefined,
-        legend: tx.legend,
+        legend: resolverLeyendaComprobante(tx.legend, tx.servicio, esExitoso),
         fechaProveedor: tx.fechaCreacion,
         horaLocal: tx.horaLocal,
         logoUrl: tx.urlLogo,
         tipoFront: tx.referencia ? 2 : 1,
+        exitoso: esExitoso,
+        codigoRespuesta: tx.codigoRespuesta ?? (esExitoso ? '01' : '-1'),
+        motivoRechazo: esExitoso
+          ? undefined
+          : sintetizarRespuestaProveedor(tx.codigoRespuesta, tx.mensajeRespuesta),
       });
       if (res.enviado !== false) {
         setEmailSentMsg(res.mensaje || 'Comprobante enviado correctamente.');
-        notify({ title: 'Comprobante enviado', description: emailDest.trim(), variant: 'success' });
+        notify({ title: 'Comprobante enviado', description: correoSesion, variant: 'success' });
       } else {
         setEmailDestError(res.mensaje || 'No fue posible enviar el comprobante.');
       }
@@ -522,11 +531,15 @@ export const HistorialTab: React.FC = () => {
                 <span className="text-gp-muted">ID de operación</span>
                 <span className="font-mono text-gp-primary">{selectedTx.idTxGestoPago || '-'}</span>
               </div>
-              <div className="flex items-center justify-between gap-4 border-b border-slate-100 py-1.5">
-                <span className="text-gp-muted">Respuesta proveedor</span>
+              <div className="flex items-start justify-between gap-4 border-b border-slate-100 py-1.5">
+                <span className="shrink-0 text-gp-muted">Respuesta proveedor</span>
                 <span className="text-right text-gp-primary">
-                  {selectedTx.codigoRespuesta ? `[${selectedTx.codigoRespuesta}] ` : ''}
-                  {selectedTx.mensajeRespuesta || '-'}
+                  {selectedTx.estatus === 'RECHAZADA'
+                    ? sintetizarRespuestaProveedor(
+                        selectedTx.codigoRespuesta,
+                        selectedTx.mensajeRespuesta
+                      )
+                    : selectedTx.mensajeRespuesta || '-'}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-4 border-b border-slate-100 py-1.5">
@@ -539,11 +552,16 @@ export const HistorialTab: React.FC = () => {
               </div>
             </div>
 
-            {selectedTx.legend && (
-              <div className="rounded-2xl border border-slate-200/80 bg-slate-50 p-3.5 text-xs leading-relaxed text-slate-600">
-                {selectedTx.legend}
-              </div>
-            )}
+            <div className="rounded-lg border-l-4 border-blue-500 bg-slate-50 p-3.5 text-xs leading-relaxed">
+              <p className="mb-1 font-bold text-slate-800">Aclaraciones y Soporte:</p>
+              <p className="text-slate-600">
+                {resolverLeyendaComprobante(
+                  selectedTx.legend,
+                  selectedTx.servicio,
+                  (selectedTx.estatus ?? '').toUpperCase() === 'EXITOSA'
+                )}
+              </p>
+            </div>
 
             {liveStatus && (
               <div className="rounded-2xl border border-sky-200 bg-sky-50 p-3.5 text-xs text-sky-950">
@@ -564,46 +582,37 @@ export const HistorialTab: React.FC = () => {
               </button>
             )}
 
-            {(selectedTx.estatus ?? '').toUpperCase() === 'EXITOSA' && (
-              <form
-                noValidate
-                onSubmit={(e) => void handleResendEmail(e, selectedTx)}
-                className="rounded-2xl border border-gp-border bg-slate-50/60 p-4"
-              >
-                <label htmlFor="tx-resend-email" className="input-label">
-                  Reenviar comprobante digital por correo
-                </label>
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <input
-                    id="tx-resend-email"
-                    type="email"
-                    className={`input-field flex-1 ${emailDestError ? 'input-field-error' : ''}`}
-                    value={emailDest}
-                    onChange={(e) => {
-                      setEmailDest(e.target.value);
-                      if (emailDestError) setEmailDestError(null);
-                      if (emailSentMsg) setEmailSentMsg(null);
-                    }}
-                    placeholder="correo@ejemplo.com"
-                  />
-                  <button type="submit" disabled={sendingEmail} className="btn-primary shrink-0">
-                    {sendingEmail ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Mail className="h-4 w-4" />
-                    )}
-                    Enviar
-                  </button>
-                </div>
-                <FieldError message={emailDestError} />
-                {emailSentMsg && (
-                  <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>{emailSentMsg}</span>
-                  </p>
-                )}
-              </form>
-            )}
+            <form
+              noValidate
+              onSubmit={(e) => void handleResendEmail(e, selectedTx)}
+              className="rounded-2xl border border-gp-border bg-slate-50/60 px-4 py-3"
+            >
+              <div className="flex flex-col items-start justify-between gap-2.5 sm:flex-row sm:items-center">
+                <p className="text-xs text-slate-600">
+                  Enviar copia del comprobante a{' '}
+                  <span className="font-medium text-gp-primary">{correoSesion}</span>
+                </p>
+                <button
+                  type="submit"
+                  disabled={sendingEmail || !correoSesion}
+                  className="btn-primary shrink-0 text-xs"
+                >
+                  {sendingEmail ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Mail className="h-3.5 w-3.5" />
+                  )}
+                  Enviar copia
+                </button>
+              </div>
+              <FieldError message={emailDestError} />
+              {emailSentMsg && (
+                <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>{emailSentMsg}</span>
+                </p>
+              )}
+            </form>
           </div>
         )}
       </ModalShell>

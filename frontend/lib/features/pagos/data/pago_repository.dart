@@ -160,6 +160,7 @@ class PagoServicioRequestDto {
 
 class PagoServicioResponseDto {
   const PagoServicioResponseDto({
+    this.exitoso,
     required this.codigo,
     required this.mensaje,
     this.detalleProveedor,
@@ -187,6 +188,7 @@ class PagoServicioResponseDto {
     this.emailMessageId,
   });
 
+  final bool? exitoso;
   final String codigo;
   final String mensaje;
   final String? detalleProveedor;
@@ -215,6 +217,7 @@ class PagoServicioResponseDto {
 
   factory PagoServicioResponseDto.fromJson(Map<String, dynamic> json) =>
       PagoServicioResponseDto(
+        exitoso: json['exitoso'] as bool?,
         codigo: json['codigo']?.toString() ?? '',
         mensaje: json['mensaje']?.toString() ?? '',
         detalleProveedor: json['detalleProveedor']?.toString(),
@@ -399,6 +402,10 @@ class ComprobanteEmailDto {
     this.horaLocal,
     this.logoUrl,
     this.tipoFront,
+    this.exitoso,
+    this.codigoRespuesta,
+    this.motivoRechazo,
+    this.saldoDisponibleActual,
   });
 
   final String destinatarioEmail;
@@ -421,6 +428,10 @@ class ComprobanteEmailDto {
   final String? horaLocal;
   final String? logoUrl;
   final int? tipoFront;
+  final bool? exitoso;
+  final String? codigoRespuesta;
+  final String? motivoRechazo;
+  final double? saldoDisponibleActual;
 
   Map<String, dynamic> toJson() => {
         'destinatarioEmail': destinatarioEmail.trim(),
@@ -444,6 +455,11 @@ class ComprobanteEmailDto {
         if (horaLocal != null) 'horaLocal': horaLocal,
         if (logoUrl != null) 'logoUrl': logoUrl,
         if (tipoFront != null) 'tipoFront': tipoFront,
+        if (exitoso != null) 'exitoso': exitoso,
+        if (codigoRespuesta != null) 'codigoRespuesta': codigoRespuesta,
+        if (motivoRechazo != null) 'motivoRechazo': motivoRechazo,
+        if (saldoDisponibleActual != null)
+          'saldoDisponibleActual': saldoDisponibleActual,
       };
 }
 

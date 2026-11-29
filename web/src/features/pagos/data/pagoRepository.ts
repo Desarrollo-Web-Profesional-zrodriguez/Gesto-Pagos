@@ -50,6 +50,7 @@ export interface RealizarPagoInput {
 }
 
 export interface PagoServicioResponseDto {
+  exitoso?: boolean;
   codigo?: string;
   mensaje?: string;
   detalleProveedor?: string;
@@ -139,6 +140,10 @@ export interface ComprobantePagoEmailInput {
   horaLocal?: string;
   logoUrl?: string;
   tipoFront?: number;
+  exitoso?: boolean;
+  codigoRespuesta?: string;
+  motivoRechazo?: string;
+  saldoDisponibleActual?: StrictDecimal;
 }
 
 export interface ComprobanteEmailResultDto {

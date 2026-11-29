@@ -16,8 +16,9 @@ import lombok.RequiredArgsConstructor;
 public enum CatalogoCodigoError {
 
     // =========================================================================
-    // CÓDIGOS OFICIALES DE PROVEEDOR GESTOPAGO / PUNTORED (01 - 99)
+    // CÓDIGOS OFICIALES DE PROVEEDOR GESTOPAGO / PUNTORED (01 - 99 y -1)
     // =========================================================================
+    GESTOPAGO_NO_AUTORIZADO(-1, "-1", Origen.GESTOPAGO, "Operacion no autorizada por el proveedor GestoPago (codigo -1)", HttpStatus.BAD_GATEWAY),
     GESTOPAGO_01_EXITOSO(1, "01", Origen.GESTOPAGO, "Transaccion exitosa", HttpStatus.OK),
     GESTOPAGO_02_PARAMETROS_INVALIDOS(2, "02", Origen.GESTOPAGO, "Referencia, telefono o parametros invalidos para el servicio", HttpStatus.BAD_REQUEST),
     GESTOPAGO_03_SERVICIO_NO_DISPONIBLE(3, "03", Origen.GESTOPAGO, "Servicio o producto no disponible temporalmente en el proveedor", HttpStatus.BAD_REQUEST),

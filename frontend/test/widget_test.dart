@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gestopago_app/core/config/app_config.dart';
 import 'package:gestopago_app/core/network/dio_client.dart';
 import 'package:gestopago_app/core/session/session_storage.dart';
+import 'package:gestopago_app/features/catalogo_productos/data/producto_repository.dart';
+import 'package:gestopago_app/features/pagos/presentation/pago_screen.dart';
 import 'package:gestopago_app/main.dart';
 
 class _TestHttpAdapter implements HttpClientAdapter {
@@ -41,6 +43,7 @@ class _TestHttpAdapter implements HttpClientAdapter {
           'idCliente': 10,
           'username': 'ana@correo.com',
           'nombreCliente': 'Ana Lopez',
+          'totpActivo': true,
         };
       }
     } else if (options.path == '/auth/backoffice/login') {
@@ -78,6 +81,7 @@ class _TestHttpAdapter implements HttpClientAdapter {
         'empresa': 'Tech MX',
         'ingresoMensual': 30000.0,
         'activo': true,
+        'totpActivo': true,
         'domicilios': const [],
         'cuentas': [
           {
@@ -111,6 +115,52 @@ class _TestHttpAdapter implements HttpClientAdapter {
           'gentilicio': 'Mexicana',
         },
       ];
+    } else if (options.path == '/catalogos/codigos-postales/03100') {
+      payload = {
+        'codigoPostal': '03100',
+        'estado': 'Ciudad de México',
+        'municipio': 'Benito Juárez',
+        'pais': 'México',
+        'colonias': ['Del Valle Centro', 'Insurgentes San Borja'],
+      };
+    } else if (options.path == '/pagos/validar-referencia') {
+      payload = {
+        'valida': true,
+        'mensaje': 'Referencia verificada con éxito',
+        'idServicio': 76,
+        'servicio': 'CFE',
+        'idProducto': 205,
+        'producto': 'Recibo CFE',
+        'tipoFront': 2,
+        'referenciaNormalizada': '25720381',
+        'montoValidado': 150.0,
+        'saldoDisponibleActual': 2500.0,
+        'saldoSuficiente': true,
+      };
+    } else if (options.path == '/pagos') {
+      status = 502;
+      payload = {
+        'codigo': -1,
+        'codigoGestoPago': '-1',
+        'mensaje': 'No autorizado por la API de GestoPago',
+        'comprobante': {
+          'exitoso': false,
+          'codigo': '-1',
+          'mensaje': 'Ticket de Pago Fallido (Código -1)',
+          'detalleProveedor': 'Código -1 (GestoPago): Operación rechazada por la pasarela del proveedor.',
+          'numAutorizacion': 'NO AUTORIZADO',
+          'upc': 'FAIL123456',
+          'numCuenta': '4555000011112222',
+          'idServicio': 76,
+          'servicio': 'CFE',
+          'idProducto': 205,
+          'producto': 'Recibo CFE',
+          'referencia': '25720381',
+          'montoPagado': 150.0,
+          'saldoDisponibleActual': 2500.0,
+          'emailEnviado': true,
+        },
+      };
     } else if (options.path == '/clientes/buscar') {
       payload = <dynamic>[];
     } else if (options.path == '/cuentas/activas') {
@@ -255,5 +305,203 @@ void main() {
     await tester.tap(find.text('Salir'));
     await tester.pumpAndSettle();
     expect(find.text('Iniciar Sesión'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Onboarding valida en vivo minimo 3 caracteres, resuelve CP 03100 y ofrece catalogo de montos',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(_buildMockDio()),
+          tokenStorageProvider.overrideWithValue(InMemoryTokenStorage()),
+        ],
+        child: const GestoPagosApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final onboardingBtn = find.text('Crear nueva cuenta');
+    await tester.ensureVisible(onboardingBtn);
+    await tester.tap(onboardingBtn);
+    await tester.pumpAndSettle();
+
+    // Validación en vivo (< 3 caracteres) sin presionar Siguiente
+    final nombreField = find.widgetWithText(
+      TextFormField,
+      'Primer nombre (mín. 3 caracteres) *',
+    );
+    await tester.enterText(nombreField, 'Al');
+    await tester.pump();
+    expect(
+      find.text('El nombre debe tener entre 3 y 50 caracteres.'),
+      findsOneWidget,
+    );
+
+    // Completar Paso 0 válido
+    await tester.enterText(nombreField, 'Alejandro');
+    await tester.enterText(
+      find.widgetWithText(
+        TextFormField,
+        'Apellido paterno (mín. 3 caracteres) *',
+      ),
+      'Ramirez',
+    );
+    await tester.enterText(
+      find.widgetWithText(
+        TextFormField,
+        'Apellido materno (mín. 3 caracteres) *',
+      ),
+      'Gomez',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'CURP (18 caracteres) *'),
+      'RAGA950520HDFRRL09',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'RFC con homoclave *'),
+      'RAGA950520AB1',
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Siguiente'));
+    await tester.pumpAndSettle();
+
+    // Paso 1: ingresar CP 03100 y verificar autocompletado de Estado y Municipio + colonias del CP
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Código Postal (5 dígitos) *'),
+      '03100',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Ciudad de México'), findsOneWidget);
+    expect(find.text('Benito Juárez'), findsOneWidget);
+
+    // Validación en vivo de Calle (< 3 caracteres)
+    final calleField = find.widgetWithText(
+      TextFormField,
+      'Calle (mín. 3 caracteres, sin "#") *',
+    );
+    await tester.ensureVisible(calleField);
+    await tester.enterText(calleField, 'Av');
+    await tester.pump();
+    expect(
+      find.text('La calle debe tener entre 3 y 150 caracteres.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets(
+      'PagoScreen muestra Ticket de Pago Fallido con UPC y codigo -1 de GestoPago cuando no es autorizado',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final container = ProviderContainer(
+      overrides: [
+        dioProvider.overrideWithValue(_buildMockDio()),
+        tokenStorageProvider.overrideWithValue(InMemoryTokenStorage()),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const GestoPagosApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Correo electrónico'),
+      'ana@correo.com',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Contraseña'),
+      'Password#1',
+    );
+    await tester.tap(find.text('Iniciar sesión'));
+    await tester.pumpAndSettle();
+
+    // Abrir PagoScreen sobre la sesión autenticada
+    final navContext = tester.element(find.byType(Scaffold).first);
+    Navigator.of(navContext).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const PagoScreen(
+          producto: ProductItemDto(
+            idProducto: 205,
+            idServicio: 76,
+            servicio: 'CFE',
+            producto: 'Recibo CFE',
+            tipoFront: 2,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Referencia o línea de captura *'),
+      '25720381',
+    );
+    await tester.enterText(
+      find.widgetWithText(
+        TextFormField,
+        'Importe a pagar (1.00 - 10,000.00) *',
+      ),
+      '150.00',
+    );
+    final validarBtn = find.text('Validar y continuar');
+    await tester.ensureVisible(validarBtn);
+    await tester.tap(validarBtn);
+    await tester.pumpAndSettle();
+
+    // Fase 2: ingresar código Google Authenticator, confirmar explícitamente y pagar -> backend devuelve 502 con código -1 y UPC
+    await tester.enterText(
+      find.widgetWithText(
+        TextField,
+        'Código de 6 dígitos (Google Authenticator)',
+      ),
+      '482910',
+    );
+    await tester.pumpAndSettle();
+
+    final checkbox = find.byType(CheckboxListTile);
+    await tester.ensureVisible(checkbox);
+    await tester.tap(checkbox);
+    await tester.pumpAndSettle();
+
+    final pagarBtn = find.text('Confirmar y pagar');
+    await tester.ensureVisible(pagarBtn);
+    await tester.tap(pagarBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Ticket de Pago Fallido'), findsOneWidget);
+    expect(find.text('NO AUTORIZADO'), findsOneWidget);
+    expect(find.text('Aclaraciones y Soporte:'), findsOneWidget);
+    expect(find.text('FAIL123456'), findsOneWidget);
+    expect(
+      find.textContaining('Sin cargo aplicado'),
+      findsOneWidget,
+    );
+
+    final cerrarBtn = find.text('Cerrar');
+    await tester.ensureVisible(cerrarBtn);
+    await tester.tap(cerrarBtn);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.logout));
+    await tester.pumpAndSettle();
   });
 }

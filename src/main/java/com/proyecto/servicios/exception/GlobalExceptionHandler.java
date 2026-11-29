@@ -111,10 +111,13 @@ public class GlobalExceptionHandler {
 
         GenericResponse response = GenericResponse.builder()
                 .codigo(codigoFinal)
-                .codigoGestoPago(ex.getCodigoGestoPago())
+                .codigoGestoPago(ex.getCodigoGestoPago() != null
+                        ? ex.getCodigoGestoPago()
+                        : (ex.getComprobante() != null ? ex.getComprobante().getCodigo() : null))
                 .codigoCatalogo(cat.name())
                 .origen(cat.getOrigen())
                 .mensaje(ex.getMessage())
+                .comprobante(ex.getComprobante())
                 .build();
         return new ResponseEntity<>(response, cat.getHttpStatus());
     }

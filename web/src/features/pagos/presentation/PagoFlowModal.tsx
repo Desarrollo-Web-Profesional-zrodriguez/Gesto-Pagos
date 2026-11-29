@@ -1,18 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Check,
   CheckCircle2,
   Clock,
-  Eye,
-  EyeOff,
   Info,
   Loader2,
   Mail,
   Printer,
+  QrCode,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
@@ -29,7 +28,13 @@ import {
 import { ApiException } from '../../../core/network/apiError';
 import { StrictDecimal } from '../../../core/network/strictDecimal';
 import { useSession } from '../../../core/session/SessionContext';
-import { formatFecha, formatMxn, maskCuenta } from '../../../core/utils/formatters';
+import {
+  formatFecha,
+  formatMxn,
+  maskCuenta,
+  resolverLeyendaComprobante,
+  sintetizarRespuestaProveedor,
+} from '../../../core/utils/formatters';
 import {
   BackendValidators,
   collectValidationErrors,
@@ -54,6 +59,7 @@ interface PagoFlowModalProps {
   producto: ProductItemDto | null;
   onClose: () => void;
   onPaymentCompleted?: () => void;
+  onConfigureTwoFa?: () => void;
 }
 
 type FlowPhase =
@@ -70,6 +76,7 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
   producto,
   onClose,
   onPaymentCompleted,
+  onConfigureTwoFa,
 }) => {
   const { sesion, cliente, cuentaActiva, saldoActual, refreshPerfilYSaldo } = useSession();
   const { notify } = useToast();
@@ -77,7 +84,6 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
   const [referencia, setReferencia] = useState('');
   const [telefono, setTelefono] = useState('');
   const [montoStr, setMontoStr] = useState('');
-  const [correoComprobante, setCorreoComprobante] = useState('');
 
   const [phase, setPhase] = useState<FlowPhase>({ kind: 'captura' });
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -86,21 +92,28 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
   const [apiError, setApiError] = useState<unknown>(null);
   const [validating, setValidating] = useState(false);
 
-  // Step 2 confirmation state
+  // Step 2 confirmation state (Google Authenticator 6-digit TOTP only)
   const [confirmed, setConfirmed] = useState(false);
-  const [twoFaMode, setTwoFaMode] = useState<'token' | 'password'>('token');
-  const [twoFaSecret, setTwoFaSecret] = useState('');
-  const [showTwoFaPassword, setShowTwoFaPassword] = useState(false);
+  const [codigoTotp, setCodigoTotp] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState('');
   const [submittingPayment, setSubmittingPayment] = useState(false);
 
   // Step 3 receipt / status state
   const [liveStatus, setLiveStatus] = useState<PagoEstatusResponseDto | null>(null);
   const [checkingLive, setCheckingLive] = useState(false);
-  const [emailDest, setEmailDest] = useState('');
   const [emailDestError, setEmailDestError] = useState<string | null>(null);
   const [sendingEmail, setSendingEmail] = useState(false);
   const [emailSentMsg, setEmailSentMsg] = useState<string | null>(null);
+
+  const correoSesion = (cliente?.correoElectronico || sesion?.username || '').trim();
+  const totpConfigurado = Boolean(cliente?.totpActivo ?? sesion?.totpActivo);
+
+  const setFieldValidation = (key: string, message: string | null) => {
+    setErrors((prev) => ({ ...prev, [key]: message ?? undefined }));
+    if (!message && summaryMsg) {
+      setSummaryMsg(null);
+    }
+  };
 
   const clearField = (key: string) => {
     if (errors[key]) {
@@ -120,9 +133,6 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
           ? StrictDecimal.fromNumber(producto.precio ?? 0).toStrictLiteral()
           : '';
       setMontoStr(initialMonto);
-      const userEmail = cliente?.correoElectronico ?? sesion?.username ?? '';
-      setCorreoComprobante(userEmail);
-      setEmailDest(userEmail);
       setEmailDestError(null);
       setEmailSentMsg(null);
       setPhase({ kind: 'captura' });
@@ -131,13 +141,11 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
       setSummaryCount(0);
       setApiError(null);
       setConfirmed(false);
-      setTwoFaMode('token');
-      setTwoFaSecret('');
-      setShowTwoFaPassword(false);
+      setCodigoTotp('');
       setIdempotencyKey(generarIdempotencyKey());
       setLiveStatus(null);
     }
-  }, [open, producto, cliente?.correoElectronico, sesion?.username]);
+  }, [open, producto]);
 
   if (!producto) return null;
 
@@ -228,15 +236,20 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
       return;
     }
 
-    const twoFactor = twoFaMode === 'token' ? sesion?.tokenSesion ?? '' : twoFaSecret.trim();
+    if (!totpConfigurado) {
+      setSummaryMsg(
+        'Para poder comprar debes configurar y activar Google Authenticator dentro de Mi Perfil.'
+      );
+      setSummaryCount(1);
+      return;
+    }
+
+    const cleanTotp = codigoTotp.replace(/\D/g, '');
 
     const confirmCheck = collectValidationErrors({
-      correoComprobante: correoComprobante.trim()
-        ? BackendValidators.email(correoComprobante, false)
-        : null,
-      twoFaSecret:
-        twoFaMode === 'password' && !twoFactor
-          ? 'Ingresa tu contraseña de cuenta para autorizar el pago.'
+      codigoTotp:
+        cleanTotp.length !== 6
+          ? 'Ingresa el código de 6 dígitos de Google Authenticator para autorizar el pago.'
           : null,
       confirmed: !confirmed
         ? 'Marca la casilla de confirmación explícita antes de autorizar el cargo.'
@@ -266,8 +279,8 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
         monto: montoToSend,
         telefono: isTipoRecarga ? validacion.telefonoNormalizado ?? telefono : undefined,
         referencia: isTipoRecarga ? undefined : validacion.referenciaNormalizada ?? referencia,
-        twoFactor,
-        correoElectronico: correoComprobante.trim() || undefined,
+        twoFactor: cleanTotp,
+        correoElectronico: correoSesion || undefined,
         idempotencyKey,
       });
 
@@ -299,6 +312,9 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
       } catch {
         // Ignore refresh error on rejected payment
       }
+      onPaymentCompleted?.();
+      setEmailSentMsg(null);
+      setEmailDestError(null);
       setPhase({ kind: 'rechazado', error: err });
     } finally {
       setSubmittingPayment(false);
@@ -327,20 +343,25 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
 
   const handleReenviarComprobante = async (
     e: React.FormEvent,
-    comp: PagoServicioResponseDto
+    comp: PagoServicioResponseDto,
+    esExitoso = true
   ) => {
     e.preventDefault();
     setEmailSentMsg(null);
-    const mailErr = BackendValidators.email(emailDest, true);
-    if (mailErr) {
-      setEmailDestError(mailErr);
+    if (!correoSesion) {
+      setEmailDestError('No se encontró un correo electrónico activo en tu sesión.');
       return;
     }
     setEmailDestError(null);
     setSendingEmail(true);
     try {
+      const resolvedLegend = resolverLeyendaComprobante(
+        comp.legend ?? producto.legend,
+        comp.servicio ?? producto.servicio,
+        esExitoso
+      );
       const res = await pagoRepository.enviarComprobanteEmail({
-        destinatarioEmail: emailDest.trim(),
+        destinatarioEmail: correoSesion,
         destinatarioNombre: cliente?.nombreCompleto ?? cliente?.nombre,
         numAutorizacion: comp.numAutorizacion,
         idTx: comp.idTx,
@@ -356,18 +377,33 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
           comp.montoPagado !== undefined ? StrictDecimal.fromNumber(comp.montoPagado) : undefined,
         comision: comp.comision !== undefined ? StrictDecimal.fromNumber(comp.comision) : undefined,
         pin: comp.pin,
-        legend: comp.legend,
+        legend: resolvedLegend,
         fechaProveedor: comp.fechaProveedor,
         horaLocal: comp.horaLocal,
         logoUrl: comp.urlLogo ?? producto.urlLogo ?? undefined,
         tipoFront: producto.tipoFront,
+        exitoso: esExitoso,
+        codigoRespuesta: esExitoso ? comp.codigo : comp.codigo || '-1',
+        motivoRechazo: esExitoso ? undefined : comp.detalleProveedor || comp.mensaje,
+        saldoDisponibleActual:
+          comp.saldoDisponibleActual !== undefined
+            ? StrictDecimal.fromNumber(comp.saldoDisponibleActual)
+            : undefined,
       });
       if (res.enviado !== false) {
-        const msg = res.mensaje || 'Comprobante enviado correctamente.';
+        const msg =
+          res.mensaje ||
+          (esExitoso
+            ? 'Comprobante enviado correctamente.'
+            : 'Ticket de pago fallido enviado correctamente.');
         setEmailSentMsg(msg);
-        notify({ title: 'Comprobante enviado', description: emailDest.trim(), variant: 'success' });
+        notify({
+          title: esExitoso ? 'Comprobante enviado' : 'Ticket de rechazo enviado',
+          description: correoSesion,
+          variant: 'success',
+        });
       } else {
-        setEmailDestError(res.mensaje || 'No fue posible enviar el comprobante.');
+        setEmailDestError(res.mensaje || 'No fue posible enviar el ticket por correo.');
       }
     } catch (err) {
       setEmailDestError(err instanceof Error ? err.message : 'Error al reenviar correo.');
@@ -460,8 +496,9 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
                 maxLength={10}
                 value={telefono}
                 onChange={(e) => {
-                  setTelefono(e.target.value.replace(/\D/g, ''));
-                  clearField('identificador');
+                  const next = e.target.value.replace(/\D/g, '');
+                  setTelefono(next);
+                  setFieldValidation('identificador', BackendValidators.telefono(next, true));
                 }}
                 placeholder="5512345678"
               />
@@ -486,8 +523,12 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
                 maxLength={100}
                 value={referencia}
                 onChange={(e) => {
-                  setReferencia(e.target.value);
-                  clearField('identificador');
+                  const next = e.target.value;
+                  setReferencia(next);
+                  setFieldValidation(
+                    'identificador',
+                    BackendValidators.referenciaPago(next, true)
+                  );
                 }}
                 placeholder="Ej. 25720381"
               />
@@ -512,8 +553,12 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
                 value={montoStr}
                 disabled={isFijo}
                 onChange={(e) => {
-                  setMontoStr(e.target.value);
-                  clearField('monto');
+                  const next = e.target.value;
+                  setMontoStr(next);
+                  setFieldValidation(
+                    'monto',
+                    BackendValidators.montoDecimal(next, 'El importe a pagar', 1.0, 10000.0)
+                  );
                 }}
                 placeholder="100.00"
               />
@@ -666,87 +711,80 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
             </div>
           )}
 
-          <div>
-            <label className="input-label">
-              Correo para recibir comprobante digital{' '}
-              <span className="font-normal text-slate-400">(opcional)</span>
-            </label>
-            <input
-              type="email"
-              className={`input-field ${errors.correoComprobante ? 'input-field-error' : ''}`}
-              value={correoComprobante}
-              onChange={(e) => {
-                setCorreoComprobante(e.target.value);
-                clearField('correoComprobante');
-              }}
-              placeholder="cliente@dominio.com"
-            />
-            <FieldError message={errors.correoComprobante} />
-          </div>
+          {/* Discrete, friendly receipt email notice */}
+          {correoSesion && (
+            <p className="flex items-center gap-2 px-1 text-xs text-slate-500">
+              <Mail className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <span>
+                Te enviaremos tu comprobante a{' '}
+                <span className="font-medium text-slate-700">{correoSesion}</span>
+              </span>
+            </p>
+          )}
 
-          {/* 2FA Factor */}
+          {/* 2FA Factor: Exclusively Google Authenticator */}
           <div className="rounded-2xl border border-gp-border p-4">
-            <div className="mb-2.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-gp-muted">
-              <ShieldCheck className="h-4 w-4 text-gp-secondary" />
-              Confirmación de seguridad (2FA)
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { id: 'token' as const, label: 'Sesión activa' },
-                { id: 'password' as const, label: 'Contraseña de cuenta' },
-              ].map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => {
-                    setTwoFaMode(opt.id);
-                    setTwoFaSecret('');
-                    clearField('twoFaSecret');
-                  }}
-                  className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-                    twoFaMode === opt.id
-                      ? 'border-gp-secondary bg-sky-50 text-gp-secondary ring-2 ring-gp-secondary/15'
-                      : 'border-gp-border bg-white text-gp-muted hover:text-gp-primary'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-gp-muted">
+                <ShieldCheck className="h-4 w-4 text-gp-secondary" />
+                Autenticación Google Authenticator (2FA)
+              </div>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                  totpConfigurado
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : 'bg-amber-100 text-amber-900'
+                }`}
+              >
+                {totpConfigurado ? 'Vinculado' : 'Pendiente en Perfil'}
+              </span>
             </div>
 
-            {twoFaMode === 'token' ? (
-              <p className="mt-2.5 text-xs text-gp-muted">
-                Se confirmará la operación mediante tu sesión segura actual.
-              </p>
+            {totpConfigurado ? (
+              <div>
+                <p className="mb-2.5 text-xs text-gp-muted">
+                  Ingresa el código temporal de 6 dígitos generado por tu aplicación{' '}
+                  <strong>Google Authenticator</strong> para autorizar el cargo.
+                </p>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  className={`input-field max-w-[230px] text-center font-mono text-lg font-extrabold tracking-[0.35em] ${
+                    errors.codigoTotp ? 'input-field-error' : ''
+                  }`}
+                  value={codigoTotp}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '').slice(0, 6);
+                    setCodigoTotp(digits);
+                    clearField('codigoTotp');
+                  }}
+                  placeholder="000000"
+                />
+                <FieldError message={errors.codigoTotp} />
+              </div>
             ) : (
-              <div className="mt-3">
-                <div className="relative">
-                  <input
-                    type={showTwoFaPassword ? 'text' : 'password'}
-                    className={`input-field pr-10 text-xs ${
-                      errors.twoFaSecret ? 'input-field-error' : ''
-                    }`}
-                    value={twoFaSecret}
-                    onChange={(e) => {
-                      setTwoFaSecret(e.target.value);
-                      clearField('twoFaSecret');
-                    }}
-                    placeholder="Ingresa tu contraseña de cuenta"
-                  />
+              <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/80 p-3.5 text-xs text-amber-950">
+                <div className="flex items-start gap-2.5">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <p className="leading-relaxed">
+                    Aún no tienes configurado <strong>Google Authenticator</strong>. Para poder
+                    comprar o pagar servicios debes activarlo dentro de <strong>Mi Perfil</strong>.
+                  </p>
+                </div>
+                {onConfigureTwoFa && (
                   <button
                     type="button"
-                    onClick={() => setShowTwoFaPassword((prev) => !prev)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1 text-gp-muted hover:bg-slate-100"
-                    aria-label="Mostrar u ocultar contraseña"
+                    onClick={() => {
+                      onClose();
+                      onConfigureTwoFa();
+                    }}
+                    className="btn-primary text-xs"
                   >
-                    {showTwoFaPassword ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
-                    )}
+                    <QrCode className="h-4 w-4" />
+                    Ir a Mi Perfil y configurar Google Authenticator
                   </button>
-                </div>
-                <FieldError message={errors.twoFaSecret} />
+                )}
               </div>
             )}
           </div>
@@ -795,7 +833,11 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
             </button>
             <button
               type="button"
-              disabled={submittingPayment || phase.validacion.saldoSuficiente === false}
+              disabled={
+                submittingPayment ||
+                phase.validacion.saldoSuficiente === false ||
+                !totpConfigurado
+              }
               onClick={() => void handleConfirmPayment(phase.validacion)}
               className="btn-primary bg-emerald-600 hover:bg-emerald-700"
             >
@@ -878,16 +920,21 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
                   <CopyChip value={phase.comprobante.pin} toastTitle="PIN digital copiado" />
                 </div>
               )}
-              {phase.comprobante.legend && (
-                <p className="rounded-xl border border-slate-200/80 bg-white p-3 text-xs leading-relaxed text-slate-600">
-                  {phase.comprobante.legend}
-                </p>
-              )}
               <div className="flex items-center justify-between gap-2 border-t border-slate-200/80 pt-2.5">
                 <span className="font-semibold text-gp-muted">Nuevo saldo disponible</span>
                 <span className="font-mono font-bold text-emerald-700 tabular-nums">
                   {formatMxn(phase.comprobante.saldoDisponibleActual)}
                 </span>
+              </div>
+              <div className="rounded-lg border-l-4 border-blue-500 bg-slate-50 p-3.5 text-xs leading-relaxed">
+                <p className="mb-1 font-bold text-slate-800">Aclaraciones y Soporte:</p>
+                <p className="text-slate-600">
+                  {resolverLeyendaComprobante(
+                    phase.comprobante.legend ?? producto.legend,
+                    phase.comprobante.servicio ?? producto.servicio,
+                    true
+                  )}
+                </p>
               </div>
             </div>
           </div>
@@ -896,31 +943,20 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
           <form
             noValidate
             onSubmit={(e) => void handleReenviarComprobante(e, phase.comprobante)}
-            className="rounded-2xl border border-gp-border bg-slate-50/50 p-4"
+            className="rounded-2xl border border-gp-border bg-slate-50/50 px-4 py-3"
           >
-            <label htmlFor="receipt-email-input" className="input-label">
-              Enviar o reenviar comprobante por correo
-            </label>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <input
-                id="receipt-email-input"
-                type="email"
-                className={`input-field flex-1 ${emailDestError ? 'input-field-error' : ''}`}
-                value={emailDest}
-                onChange={(e) => {
-                  setEmailDest(e.target.value);
-                  if (emailDestError) setEmailDestError(null);
-                  if (emailSentMsg) setEmailSentMsg(null);
-                }}
-                placeholder="destinatario@dominio.com"
-              />
-              <button type="submit" disabled={sendingEmail} className="btn-secondary shrink-0">
+            <div className="flex flex-col items-start justify-between gap-2.5 sm:flex-row sm:items-center">
+              <p className="text-xs text-slate-600">
+                ¿Necesitas otra copia? Te la enviamos a{' '}
+                <span className="font-medium text-gp-primary">{correoSesion}</span>
+              </p>
+              <button type="submit" disabled={sendingEmail || !correoSesion} className="btn-secondary shrink-0 text-xs">
                 {sendingEmail ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
-                  <Mail className="h-4 w-4 text-gp-secondary" />
+                  <Mail className="h-3.5 w-3.5 text-gp-secondary" />
                 )}
-                Enviar correo
+                Reenviar comprobante
               </button>
             </div>
             <FieldError message={emailDestError} />
@@ -1002,42 +1038,192 @@ export const PagoFlowModal: React.FC<PagoFlowModalProps> = ({
         </div>
       )}
 
-      {/* PHASE 3C: REJECTED OUTCOME */}
-      {phase.kind === 'rechazado' && (
-        <div className="space-y-4">
-          <div className="rounded-2xl border border-rose-200 bg-rose-50 p-5 text-center">
-            <XCircle className="mx-auto h-10 w-10 text-rose-600" />
-            <h4 className="mt-2 text-lg font-bold text-rose-950">Operación Rechazada</h4>
-            <p className="mt-1 text-xs leading-relaxed text-rose-800">
-              {phase.error instanceof ApiException || phase.error instanceof Error
+      {/* PHASE 3C: REJECTED OUTCOME (FAILED PAYMENT TICKET WITH UPC & GESTOPAGO -1) */}
+      {phase.kind === 'rechazado' &&
+        (() => {
+          const apiEx = phase.error instanceof ApiException ? phase.error : null;
+          const rawComp = apiEx?.comprobante as unknown as PagoServicioResponseDto | undefined;
+          const codigoResp = rawComp?.codigo || apiEx?.codigoGestoPago || '-1';
+          const montoIntentado =
+            rawComp?.montoPagado ?? (StrictDecimal.tryParse(montoStr)?.asNumber ?? producto.precio ?? 0);
+          const upcRechazo = rawComp?.upc || apiEx?.upcPendiente;
+          const respuestaPago = sintetizarRespuestaProveedor(
+            codigoResp,
+            rawComp?.detalleProveedor ||
+              (phase.error instanceof Error
                 ? phase.error.message
-                : 'No fue posible procesar el pago.'}
-            </p>
-          </div>
+                : 'Código -1 (GestoPago): Operación rechazada por la pasarela del proveedor.')
+          );
+          const leyendaFallida = resolverLeyendaComprobante(
+            rawComp?.legend ?? producto.legend,
+            rawComp?.servicio ?? producto.servicio,
+            false
+          );
+          const ticketFallidoDto: PagoServicioResponseDto = {
+            exitoso: false,
+            codigo: codigoResp,
+            mensaje: rawComp?.mensaje || `Ticket de Pago Fallido (Código ${codigoResp})`,
+            detalleProveedor: respuestaPago,
+            numAutorizacion: rawComp?.numAutorizacion || 'NO AUTORIZADO',
+            idTx: rawComp?.idTx,
+            upc: upcRechazo,
+            numCuenta: rawComp?.numCuenta ?? cuentaActiva?.numeroCuenta,
+            idServicio: rawComp?.idServicio ?? producto.idServicio,
+            servicio: rawComp?.servicio ?? producto.servicio,
+            idProducto: rawComp?.idProducto ?? producto.idProducto,
+            producto: rawComp?.producto ?? producto.producto,
+            telefono: rawComp?.telefono ?? (telefono || undefined),
+            referencia: rawComp?.referencia ?? (referencia || undefined),
+            montoPagado: montoIntentado,
+            saldoDisponibleActual: rawComp?.saldoDisponibleActual ?? disponible,
+            legend: leyendaFallida,
+            horaLocal: rawComp?.horaLocal,
+            fechaProveedor: rawComp?.fechaProveedor,
+            urlLogo: rawComp?.urlLogo ?? producto.urlLogo ?? undefined,
+            emailEnviado: rawComp?.emailEnviado,
+          };
 
-          <div className="flex items-start gap-2.5 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-700">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-            <span>
-              La retención preventiva en tu cuenta fue liberada inmediatamente; no se aplicó ningún
-              cargo a tu saldo disponible.
-            </span>
-          </div>
+          return (
+            <div className="space-y-5">
+              <div className="overflow-hidden rounded-3xl border border-rose-200 bg-gradient-to-b from-rose-50/90 via-white to-slate-50/80 shadow-sm">
+                <div className="border-b border-dashed border-rose-200 px-6 py-5 text-center">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-100 text-rose-700">
+                    <XCircle className="h-7 w-7" />
+                  </div>
+                  <h4 className="mt-2.5 text-lg font-extrabold text-rose-950">
+                    Ticket de Pago Fallido
+                  </h4>
+                  <p className="mt-3 font-display text-3xl font-extrabold tracking-tight text-rose-900 tabular-nums">
+                    {formatMxn(montoIntentado)}
+                  </p>
+                  <p className="mt-1 text-[11px] font-semibold text-emerald-700">
+                    Sin cargo aplicado · Retención liberada inmediatamente
+                  </p>
+                </div>
 
-          <div className="flex justify-between gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setPhase({ kind: 'captura' })}
-              className="btn-secondary"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              Revisar datos e intentar de nuevo
-            </button>
-            <button type="button" onClick={onClose} className="btn-primary">
-              Cerrar
-            </button>
-          </div>
-        </div>
-      )}
+                <div className="space-y-2.5 px-6 py-5 text-xs sm:text-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-gp-muted">Folio UPC</span>
+                    {upcRechazo ? (
+                      <CopyChip value={upcRechazo} toastTitle="UPC de ticket fallido copiado" />
+                    ) : (
+                      <span className="font-mono text-gp-muted">No asignado</span>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-gp-muted">Estatus de autorización</span>
+                    <span className="rounded-lg bg-rose-100 px-2.5 py-0.5 font-mono text-xs font-extrabold text-rose-900">
+                      NO AUTORIZADO
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-gp-muted">Código de respuesta GestoPago</span>
+                    <span className="font-mono font-bold text-gp-primary">{codigoResp}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-gp-muted">Servicio / Producto</span>
+                    <span className="text-right font-semibold text-gp-primary">
+                      {ticketFallidoDto.servicio} · {ticketFallidoDto.producto}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-gp-muted">Cuenta (sin afectación)</span>
+                    <span className="font-mono text-gp-primary">
+                      {maskCuenta(ticketFallidoDto.numCuenta)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-gp-muted">Referencia / Teléfono</span>
+                    <span className="font-mono font-semibold text-gp-primary">
+                      {ticketFallidoDto.referencia || ticketFallidoDto.telefono || '-'}
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-rose-200/80 bg-rose-50/60 p-3 text-xs">
+                    <span className="block text-[10px] font-bold uppercase tracking-wider text-rose-800">
+                      Detalle del Proveedor GestoPago
+                    </span>
+                    <span className="mt-0.5 block font-medium text-rose-950">{respuestaPago}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-slate-200/80 pt-2.5">
+                    <span className="font-semibold text-gp-muted">Saldo disponible intacto</span>
+                    <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                      {formatMxn(ticketFallidoDto.saldoDisponibleActual)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-gp-muted">Ticket enviado por correo</span>
+                    <span className="font-semibold text-gp-primary">
+                      {ticketFallidoDto.emailEnviado
+                        ? 'Enviado a tu correo'
+                        : 'Disponible para envío'}
+                    </span>
+                  </div>
+                  <div className="rounded-lg border-l-4 border-blue-500 bg-slate-50 p-3.5 text-xs leading-relaxed">
+                    <p className="mb-1 font-bold text-slate-800">Aclaraciones y Soporte:</p>
+                    <p className="text-slate-600">{leyendaFallida}</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Resend Failed Ticket by Email */}
+              <form
+                noValidate
+                onSubmit={(e) => void handleReenviarComprobante(e, ticketFallidoDto, false)}
+                className="rounded-2xl border border-gp-border bg-slate-50/50 px-4 py-3"
+              >
+                <div className="flex flex-col items-start justify-between gap-2.5 sm:flex-row sm:items-center">
+                  <p className="text-xs text-slate-600">
+                    ¿Deseas recibir este comprobante? Se enviará a{' '}
+                    <span className="font-medium text-gp-primary">{correoSesion}</span>
+                  </p>
+                  <button
+                    type="submit"
+                    disabled={sendingEmail || !correoSesion}
+                    className="btn-secondary shrink-0 text-xs"
+                  >
+                    {sendingEmail ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Mail className="h-3.5 w-3.5 text-rose-600" />
+                    )}
+                    Enviar copia
+                  </button>
+                </div>
+                <FieldError message={emailDestError} />
+                {emailSentMsg && (
+                  <p className="mt-2 flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>{emailSentMsg}</span>
+                  </p>
+                )}
+              </form>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPhase({ kind: 'captura' })}
+                    className="btn-secondary text-xs"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                    Intentar de nuevo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="btn-secondary text-xs"
+                  >
+                    <Printer className="h-4 w-4" />
+                    Imprimir ticket
+                  </button>
+                </div>
+                <button type="button" onClick={onClose} className="btn-primary">
+                  Cerrar
+                </button>
+              </div>
+            </div>
+          );
+        })()}
     </ModalShell>
   );
 };

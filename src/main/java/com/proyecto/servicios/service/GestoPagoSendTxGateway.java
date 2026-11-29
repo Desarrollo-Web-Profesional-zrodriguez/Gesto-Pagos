@@ -94,24 +94,24 @@ public class GestoPagoSendTxGateway {
             token = tokenService.obtenerTokenValido();
         } catch (Exception e) {
             log.error("[sendTx]: UPC={} no se pudo obtener el token ({})", upc, e.getClass().getSimpleName());
-            return noEnviado(CatalogoCodigoError.TOKEN_GESTOPAGO_INVALIDO);
+            return noEnviado("-1", "No autorizado por la API de GestoPago (-1)", CatalogoCodigoError.TOKEN_GESTOPAGO_INVALIDO);
         }
         if (token == null || token.isBlank()) {
             log.error("[sendTx]: UPC={} sin token valido de GestoPago", upc);
-            return noEnviado(CatalogoCodigoError.TOKEN_GESTOPAGO_INVALIDO);
+            return noEnviado("-1", "No autorizado por la API de GestoPago (-1)", CatalogoCodigoError.TOKEN_GESTOPAGO_INVALIDO);
         }
 
         String respuesta;
         try {
             respuesta = enviarConRenovacionDeToken(token, payloadCifrado, upc);
         } catch (TokenNoDisponibleException e) {
-            return noEnviado(CatalogoCodigoError.TOKEN_GESTOPAGO_INVALIDO);
+            return noEnviado("-1", "No autorizado por la API de GestoPago (-1)", CatalogoCodigoError.TOKEN_GESTOPAGO_INVALIDO);
         } catch (FeignException e) {
             int status = e.status();
             if (status >= 400 && status < 500) {
                 // El proveedor respondió explícitamente que no aceptó la petición: no se procesó.
                 log.warn("[sendTx]: UPC={} rechazada por el proveedor a nivel HTTP ({})", upc, status);
-                return noEnviado(CatalogoCodigoError.ERROR_COMUNICACION_GESTOPAGO);
+                return noEnviado("-1", "Operacion no autorizada por GestoPago (HTTP " + status + ")", CatalogoCodigoError.ERROR_COMUNICACION_GESTOPAGO);
             }
             // 5xx, timeout de lectura/conexión (status -1): la petición pudo haberse aplicado.
             log.error("[sendTx]: UPC={} resultado INDETERMINADO (HTTP {}, {})", upc, status, e.getClass().getSimpleName());
@@ -131,10 +131,27 @@ public class GestoPagoSendTxGateway {
         }
 
         String limpio = respuesta.trim();
-        if (limpio.startsWith("{") && limpio.contains(EXPIRED_TOKEN_TEXT)) {
-            // El proveedor rechazó la autenticación: la operación no se procesó.
-            log.warn("[sendTx]: UPC={} token expirado segun el proveedor", upc);
-            return noEnviado(CatalogoCodigoError.TOKEN_GESTOPAGO_INVALIDO);
+        if (limpio.startsWith("{")) {
+            if (limpio.contains(EXPIRED_TOKEN_TEXT)) {
+                log.warn("[sendTx]: UPC={} token expirado segun el proveedor", upc);
+                return noEnviado("-1", "Token o acceso no autorizado en GestoPago (-1)", CatalogoCodigoError.TOKEN_GESTOPAGO_INVALIDO);
+            }
+            try {
+                JsonNode jsonNode = SIM_MAPPER.readTree(limpio);
+                String jsonCode = jsonNode.hasNonNull("codigo")
+                        ? jsonNode.get("codigo").asText("-1")
+                        : String.valueOf(jsonNode.path("status").asInt(-1));
+                String jsonMsg = jsonNode.hasNonNull("mensaje")
+                        ? jsonNode.get("mensaje").asText()
+                        : jsonNode.path("message").asText("No autorizado por la API de GestoPago");
+                SendTxXmlResponse.MensajeTxXml msgXml = new SendTxXmlResponse.MensajeTxXml();
+                msgXml.setCodigo(jsonCode);
+                msgXml.setTexto(jsonMsg);
+                SendTxXmlResponse syntheticXml = SendTxXmlResponse.builder().mensaje(msgXml).build();
+                return new RespuestaSendTx(Veredicto.RECHAZADO, jsonCode, jsonMsg, respuesta, syntheticXml, null);
+            } catch (Exception ignored) {
+                // Continuar flujo estándar si no es JSON válido
+            }
         }
 
         SendTxXmlResponse xml;
@@ -285,8 +302,8 @@ public class GestoPagoSendTxGateway {
                 .replace("'", "&apos;");
     }
 
-    private RespuestaSendTx noEnviado(CatalogoCodigoError error) {
-        return new RespuestaSendTx(Veredicto.RECHAZADO, null, null, null, null, error);
+    private RespuestaSendTx noEnviado(String codigo, String texto, CatalogoCodigoError error) {
+        return new RespuestaSendTx(Veredicto.RECHAZADO, codigo, texto, null, null, error);
     }
 
     private RespuestaSendTx indeterminado(String raw, SendTxXmlResponse xml) {

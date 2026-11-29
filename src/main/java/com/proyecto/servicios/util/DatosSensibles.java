@@ -30,6 +30,49 @@ public final class DatosSensibles {
         return IPV4_PATTERN.matcher(texto.trim()).replaceAll("[IP_OCULTA]");
     }
 
+    /**
+     * Convierte respuestas crudas o volcados técnicos de GestoPago (p. ej. mapas de IPs validIPS,
+     * codigoDispositivo, idDistribuidor) en un resumen ejecutivo de una sola línea apto para tickets y correos.
+     */
+    public static String sintetizarRespuestaProveedor(String codigoRaw, String textoRaw) {
+        String cod = (codigoRaw != null && !codigoRaw.isBlank()) ? codigoRaw.trim() : "-1";
+        String limpio = sanitizarTextoProveedor(textoRaw);
+        String lower = limpio != null ? limpio.toLowerCase() : "";
+
+        if (lower.contains("validips")
+                || lower.contains("validationcompleted")
+                || lower.contains("codigodispositivo")
+                || lower.contains("ip origen")
+                || (lower.contains("isvalid=false") && !"02".equals(cod))) {
+            String etiquetaCod = "-1".equals(cod) ? "-1" : cod + " / -1";
+            return "Código " + etiquetaCod
+                    + " (GestoPago): Origen de conexión pendiente de registro ante el proveedor.";
+        }
+
+        return switch (cod) {
+            case "-1" -> "Código -1 (GestoPago): Operación rechazada por la pasarela del proveedor.";
+            case "02" -> "Código 02 (GestoPago): Referencia o teléfono inválido para el servicio.";
+            case "03" -> "Código 03 (GestoPago): Servicio temporalmente no disponible en el proveedor.";
+            case "04" -> "Código 04 (GestoPago): Importe fuera del rango permitido.";
+            case "05" -> "Código 05 (GestoPago): Sin disponibilidad operativa en el proveedor.";
+            case "06" -> "Código 06 (GestoPago): Esta referencia ya fue pagada anteriormente.";
+            case "09" -> "Código 09 (GestoPago): Convenio no habilitado en el proveedor.";
+            case "55" -> lower.contains("referencia")
+                    ? "Código 55 (GestoPago): La referencia ingresada no es válida para este servicio."
+                    : "Código 55 / -1 (GestoPago): Origen de conexión pendiente de registro ante el proveedor.";
+            default -> {
+                if (limpio == null || limpio.isBlank()
+                        || limpio.contains("{")
+                        || limpio.contains("[IP_OCULTA]")
+                        || lower.contains("iddistribuidor")
+                        || limpio.length() > 140) {
+                    yield "Código " + cod + " (GestoPago): Operación rechazada por el proveedor.";
+                }
+                yield "Código " + cod + " (GestoPago): " + limpio;
+            }
+        };
+    }
+
     /** Hash SHA-256 hexadecimal; sirve como huella estable de una operación sin almacenar sus datos en claro. */
     public static String sha256(String valor) {
         try {

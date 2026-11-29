@@ -34,9 +34,9 @@ public class ClientePatchRequest {
     @Schema(description = "Primer nombre (solo texto)", example = "Juan")
     private String nombre;
 
-    @Size(min = 3, max = 50, message = "El segundo nombre debe tener entre 3 y 50 caracteres")
-    @Pattern(regexp = "^$|^[a-zA-ZáéíóúÁÉÍÓÚñÑ\\s]+$", message = "El segundo nombre solo debe contener letras y espacios, sin numeros ni '#'")
-    @Schema(description = "Segundo nombre opcional (solo texto)", example = "Carlos")
+    @Size(max = 120, message = "El segundo nombre no debe exceder 120 caracteres")
+    @Pattern(regexp = "^$|^[a-zA-ZáéíóúÁÉÍÓÚñÑ\\s]{3,120}$", message = "El segundo nombre debe tener entre 3 y 120 caracteres y solo contener letras y espacios, sin numeros ni '#'")
+    @Schema(description = "Segundo o tercer nombre opcional (solo texto, hasta 120 caracteres)", example = "Carlos Alberto")
     private String segundoNombre;
 
     @Size(min = 3, max = 50, message = "El apellido paterno debe tener entre 3 y 50 caracteres")
@@ -92,7 +92,7 @@ public class ClientePatchRequest {
     @Schema(description = "Puesto laboral u ocupacion (solo texto)", example = "Director de Ingenieria")
     private String ocupacion;
 
-    @Size(min = 2, max = 100, message = "El nombre de la empresa debe tener entre 2 y 100 caracteres")
+    @Size(min = 3, max = 100, message = "El nombre de la empresa debe tener entre 3 y 100 caracteres")
     @Pattern(regexp = "^$|^[^#]+$", message = "El nombre de la empresa no debe contener el caracter '#'")
     @Pattern(regexp = "^$|^[a-zA-Z0-9áéíóúÁÉÍÓÚñÑ\\s.,&-]+$", message = "El nombre de la empresa contiene caracteres no permitidos (sin '#')")
     @Schema(description = "Nombre de la empresa (sin caracter '#')", example = "Tech Global")

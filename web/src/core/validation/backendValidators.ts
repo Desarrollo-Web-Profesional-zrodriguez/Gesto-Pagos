@@ -1,6 +1,7 @@
 import { StrictDecimal } from '../network/strictDecimal';
 
 const LETRAS_ESPACIOS = /^[a-zA-ZáéíóúÁÉÍÓÚñÑ\s]+$/;
+const UBICACION_GEOGRAFICA = /^[a-zA-ZáéíóúÁÉÍÓÚñÑ\s.,-]+$/;
 const CALLE_COLONIA = /^[a-zA-Z0-9áéíóúÁÉÍÓÚñÑ\s.,-]+$/;
 const NUM_DOMICILIO = /^[a-zA-Z0-9\s-]+$/;
 const EMPRESA = /^[a-zA-Z0-9áéíóúÁÉÍÓÚñÑ\s.,&-]+$/;
@@ -63,7 +64,7 @@ export const BackendValidators = {
     return null;
   },
 
-  soloLetrasOpcional(value: string | undefined, campo: string, min = 3, max = 50): string | null {
+  soloLetrasOpcional(value: string | undefined, campo: string, min = 3, max = 120): string | null {
     const v = (value ?? '').trim();
     if (!v) return null;
     return BackendValidators.soloLetrasRequerido(v, campo, min, max);
@@ -147,11 +148,28 @@ export const BackendValidators = {
   calleOColonia(value: string | undefined, campo: string, max: number): string | null {
     const v = (value ?? '').trim();
     if (!v) return `Ingresa ${campo.toLowerCase()}.`;
-    if (v.length < 2 || v.length > max) {
-      return `${campo} debe tener entre 2 y ${max} caracteres.`;
+    if (v.length < 3 || v.length > max) {
+      return `${campo} debe tener entre 3 y ${max} caracteres.`;
     }
     if (v.includes('#') || !CALLE_COLONIA.test(v)) {
       return `${campo} contiene caracteres no válidos (evita usar "#").`;
+    }
+    return null;
+  },
+
+  ubicacionGeografica(
+    value: string | undefined,
+    campo: string,
+    min = 3,
+    max = 100
+  ): string | null {
+    const v = (value ?? '').trim();
+    if (!v) return `Ingresa ${campo.toLowerCase()}.`;
+    if (v.length < min || v.length > max) {
+      return `${campo} debe tener entre ${min} y ${max} caracteres.`;
+    }
+    if (v.includes('#') || !UBICACION_GEOGRAFICA.test(v)) {
+      return `${campo} solo admite letras, espacios y signos básicos.`;
     }
     return null;
   },
@@ -180,8 +198,8 @@ export const BackendValidators = {
   empresa(value: string | undefined): string | null {
     const v = (value ?? '').trim();
     if (!v) return 'Ingresa el nombre de la empresa o lugar de trabajo.';
-    if (v.length < 2 || v.length > 100) {
-      return 'Debe tener entre 2 y 100 caracteres.';
+    if (v.length < 3 || v.length > 100) {
+      return 'La empresa debe tener entre 3 y 100 caracteres.';
     }
     if (v.includes('#') || !EMPRESA.test(v)) {
       return 'Contiene caracteres no permitidos (evita usar "#").';

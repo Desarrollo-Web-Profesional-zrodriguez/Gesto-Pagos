@@ -48,6 +48,7 @@ ClienteDto _testCliente({
   String nombre = 'Ana',
   String apellidoPaterno = 'Lopez',
   String correoElectronico = 'ana@correo.com',
+  bool totpActivo = true,
   List<CuentaDto> cuentas = const [],
 }) {
   return ClienteDto(
@@ -68,6 +69,7 @@ ClienteDto _testCliente({
     empresa: 'Tech MX',
     ingresoMensual: 25000.0,
     activo: true,
+    totpActivo: totpActivo,
     domicilios: const [
       DomicilioDto(
         calle: 'Av. Reforma',
@@ -690,9 +692,26 @@ void main() {
       await tester.tap(find.text('Validar y continuar'));
       await tester.pumpAndSettle();
 
-      // Fase 2: Autorización
+      // Fase 2: Autorización con Google Authenticator y aviso discreto de correo
       expect(find.text('2. Referencia Verificada'), findsOneWidget);
-      expect(find.text('CONFIRMACIÓN DE SEGURIDAD (2FA)'), findsOneWidget);
+      expect(find.text('GOOGLE AUTHENTICATOR (2FA)'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'Te enviaremos tu comprobante a ana@correo.com',
+          findRichText: true,
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('sesión actual'), findsNothing);
+
+      await tester.enterText(
+        find.widgetWithText(
+          TextField,
+          'Código de 6 dígitos (Google Authenticator)',
+        ),
+        '482910',
+      );
+      await tester.pumpAndSettle();
 
       await tester.ensureVisible(find.byType(CheckboxListTile));
       await tester.tap(find.byType(CheckboxListTile));
@@ -702,10 +721,11 @@ void main() {
       await tester.tap(find.text('Confirmar y pagar'));
       await tester.pumpAndSettle();
 
-      // Fase 3: Comprobante Digital con PIN
+      // Fase 3: Comprobante Digital con PIN y Aclaraciones y Soporte
       expect(find.text('¡Pago Aplicado Exitosamente!'), findsOneWidget);
       expect(find.text('PIN Digital'), findsOneWidget);
       expect(find.text('PIN-1234-5678'), findsOneWidget);
+      expect(find.text('Aclaraciones y Soporte:'), findsOneWidget);
       expect(find.textContaining('Brevo'), findsNothing);
 
       final logoutFuture =
@@ -798,6 +818,14 @@ void main() {
               'gentilicio': 'Colombiana',
             },
           ]);
+        } else if (options.path == '/catalogos/codigos-postales/06600') {
+          return _json(200, {
+            'codigoPostal': '06600',
+            'estado': 'Ciudad de México',
+            'municipio': 'Cuauhtémoc',
+            'pais': 'México',
+            'colonias': ['Juárez', 'Cuauhtémoc'],
+          });
         } else if (options.path == '/auth/onboarding/enviar-otp') {
           sentOtpPayload = options.data is String
               ? jsonDecode(options.data as String) as Map<String, dynamic>
@@ -840,8 +868,8 @@ void main() {
                 'estatus': 'ACTIVA',
                 'saldo': {
                   'numeroCuenta': '4555999988887777',
-                  'saldoDisponible': 1000.0,
-                  'saldoContable': 1000.0,
+                  'saldoDisponible': 0.0,
+                  'saldoContable': 0.0,
                 },
               },
             ],
@@ -872,15 +900,24 @@ void main() {
 
       // Paso 0: Identidad + selector searchable de nacionalidad
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Primer nombre *'),
+        find.widgetWithText(
+          TextFormField,
+          'Primer nombre (mín. 3 caracteres) *',
+        ),
         'Laura',
       );
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Apellido paterno *'),
+        find.widgetWithText(
+          TextFormField,
+          'Apellido paterno (mín. 3 caracteres) *',
+        ),
         'Gomez',
       );
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Apellido materno *'),
+        find.widgetWithText(
+          TextFormField,
+          'Apellido materno (mín. 3 caracteres) *',
+        ),
         'Ruiz',
       );
       await tester.enterText(
@@ -909,7 +946,7 @@ void main() {
       await tester.tap(find.text('Siguiente'));
       await tester.pumpAndSettle();
 
-      // Paso 1: Domicilio
+      // Paso 1: Domicilio con resolución de CP y selector exclusivo de colonias
       await tester.enterText(
         find.widgetWithText(
           TextFormField,
@@ -922,42 +959,45 @@ void main() {
         '5599887766',
       );
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Calle (sin carácter "#") *'),
+        find.widgetWithText(TextFormField, 'Código Postal (5 dígitos) *'),
+        '06600',
+      );
+      await tester.pumpAndSettle();
+
+      // Seleccionar colonia del CP 06600
+      await tester.ensureVisible(find.text('Selecciona tu colonia'));
+      await tester.tap(find.text('Selecciona tu colonia'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Juárez'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(
+          TextFormField,
+          'Calle (mín. 3 caracteres, sin "#") *',
+        ),
         'Av. Reforma',
       );
       await tester.enterText(
         find.widgetWithText(TextFormField, 'Núm. Exterior *'),
         '250',
       );
-      await tester.enterText(
-        find.widgetWithText(TextFormField, 'Colonia (sin "#") *'),
-        'Juarez',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextFormField, 'Municipio / Alcaldía *'),
-        'Cuauhtemoc',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextFormField, 'Estado *'),
-        'CDMX',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextFormField, 'Código Postal *'),
-        '06600',
-      );
 
       await tester.tap(find.text('Siguiente'));
       await tester.pumpAndSettle();
 
-      // Paso 2: Apertura
-      await tester.enterText(
-        find.widgetWithText(TextFormField, 'Ocupación / Profesión *'),
-        'Diseñadora',
-      );
+      // Paso 2: Apertura con catálogo de ocupaciones y montos
+      await tester.tap(find.text('Selecciona tu ocupación'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Diseñador'));
+      await tester.pumpAndSettle();
+      expect(find.text('Diseñador'), findsOneWidget);
+      expect(find.text('\$25,000.00 MXN'), findsOneWidget);
+
       await tester.enterText(
         find.widgetWithText(
           TextFormField,
-          'Empresa o centro de trabajo (sin "#") *',
+          'Empresa o centro de trabajo (mín. 3 caracteres) *',
         ),
         'Estudio NX',
       );
@@ -991,10 +1031,98 @@ void main() {
       await tester.tap(find.text('Confirmar y abrir cuenta'));
       await tester.pumpAndSettle();
 
+      expect(find.text('Saldo inicial de apertura *'), findsNothing);
       expect(registeredPayload?['codigoOtp'], '654321');
+      final regMap = registeredPayload?['registro'] as Map<String, dynamic>?;
+      expect(regMap?['saldoInicial'], 0.0);
       expect(find.text('Apertura de Cuenta Exitosa'), findsOneWidget);
+      expect(find.text('\$0.00 MXN'), findsOneWidget);
       expect(find.text('4555 9999 8888 7777'), findsOneWidget);
       expect(find.text('Entrar a mi cuenta ahora'), findsOneWidget);
+    });
+
+    test(
+        'Session keeps user logged in and syncs username when admin updates client email',
+        () async {
+      final storage = InMemoryTokenStorage();
+      await storage.saveToken('tok-admin-sync', 'viejo@correo.com');
+
+      String? queriedIdentifier;
+      final dio =
+          Dio(BaseOptions(baseUrl: 'https://gesto-pagos-api.onrender.com'));
+      dio.httpClientAdapter = _FakeAdapter((options) async {
+        if (options.path == '/auth/validar-sesion') {
+          return _json(200, {
+            'valida': true,
+            'username': 'nuevo@correo.com',
+            'curp': 'PERJ900101MDFRRL01',
+            'mensaje': 'Sesion activa',
+          });
+        } else if (options.path == '/clientes/consultar') {
+          final body = options.data is Map<String, dynamic>
+              ? options.data as Map<String, dynamic>
+              : jsonDecode(options.data.toString()) as Map<String, dynamic>;
+          queriedIdentifier = body['identificador']?.toString();
+          if (queriedIdentifier == 'viejo@correo.com') {
+            return _json(404, {'mensaje': 'Cliente no encontrado'});
+          }
+          return _json(200, {
+            'nombre': 'Juan',
+            'apellidoPaterno': 'Perez',
+            'apellidoMaterno': 'Gomez',
+            'nombreCompleto': 'Juan Perez Gomez',
+            'fechaNacimiento': '1990-01-01',
+            'curp': 'PERJ900101MDFRRL01',
+            'rfc': 'PERJ900101AB1',
+            'sexo': 'Masculino',
+            'estadoCivil': 'Soltero',
+            'correoElectronico': 'nuevo@correo.com',
+            'telefonoMovil': '5511223344',
+            'ocupacion': 'Ingeniero',
+            'empresa': 'Tech',
+            'ingresoMensual': 20000.0,
+            'activo': true,
+            'totpActivo': true,
+            'domicilios': const [],
+            'cuentas': [
+              {
+                'idCuenta': 1,
+                'nombreTitular': 'Juan Perez Gomez',
+                'numeroCuenta': '1111222233334444',
+                'tipoCuenta': 'DEBITO',
+                'estatus': 'ACTIVA',
+                'saldo': {
+                  'numeroCuenta': '1111222233334444',
+                  'saldoDisponible': 5000.0,
+                  'saldoContable': 5000.0,
+                },
+              },
+            ],
+          });
+        }
+        return _json(404, {});
+      });
+
+      final container = ProviderContainer(
+        overrides: [
+          dioProvider.overrideWithValue(dio),
+          tokenStorageProvider.overrideWithValue(storage),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final controller = container.read(sessionControllerProvider.notifier);
+      final restored = await controller.restaurarSesion();
+      expect(restored, isTrue);
+
+      await controller.refrescarPerfilYSaldo();
+
+      final state = container.read(sessionControllerProvider);
+      expect(state.isAuthenticated, isTrue);
+      expect(queriedIdentifier, 'PERJ900101MDFRRL01');
+      expect(state.loginResponse?.username, 'nuevo@correo.com');
+      expect(state.cliente?.correoElectronico, 'nuevo@correo.com');
+      expect(await storage.readUsername(), 'nuevo@correo.com');
     });
   });
 }

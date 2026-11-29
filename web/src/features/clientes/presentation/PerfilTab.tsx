@@ -13,6 +13,12 @@ import { CopyChip, EmptyState, StatusBadge } from '../../../core/components/UiPr
 import { useSession } from '../../../core/session/SessionContext';
 import { formatFecha, formatMxn } from '../../../core/utils/formatters';
 import { ClienteEditModal } from './ClienteEditModal';
+import { GoogleAuthenticatorSection } from './GoogleAuthenticatorSection';
+
+interface PerfilTabProps {
+  autoOpenTotpSetup?: boolean;
+  onTotpSetupOpened?: () => void;
+}
 
 function getInitials(name?: string | null): string {
   if (!name) return 'GP';
@@ -22,7 +28,10 @@ function getInitials(name?: string | null): string {
   return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 }
 
-export const PerfilTab: React.FC = () => {
+export const PerfilTab: React.FC<PerfilTabProps> = ({
+  autoOpenTotpSetup = false,
+  onTotpSetupOpened,
+}) => {
   const { cliente, refreshPerfilYSaldo, logout } = useSession();
   const [editOpen, setEditOpen] = useState(false);
 
@@ -121,6 +130,12 @@ export const PerfilTab: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Google Authenticator 2FA Configuration for Purchases */}
+      <GoogleAuthenticatorSection
+        autoStartSetup={autoOpenTotpSetup}
+        onAutoStartConsumed={onTotpSetupOpened}
+      />
 
       {/* Detail Cards Grid */}
       <div className="grid gap-6 lg:grid-cols-2">

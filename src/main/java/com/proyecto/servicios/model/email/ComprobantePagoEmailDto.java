@@ -32,4 +32,8 @@ public class ComprobantePagoEmailDto {
     private String horaLocal;
     private String logoUrl;
     private Integer tipoFront;
+    private Boolean exitoso;
+    private String codigoRespuesta;
+    private String motivoRechazo;
+    private BigDecimal saldoDisponibleActual;
 }

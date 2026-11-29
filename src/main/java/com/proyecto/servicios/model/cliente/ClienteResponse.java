@@ -45,6 +45,7 @@ public class ClienteResponse {
     private Double ingresoMensual;
     private Boolean activo;
     private Boolean biometriaFacialActiva;
+    private Boolean totpActivo;
     private LocalDateTime fechaCreacion;
     private LocalDateTime fechaModificacion;
 
