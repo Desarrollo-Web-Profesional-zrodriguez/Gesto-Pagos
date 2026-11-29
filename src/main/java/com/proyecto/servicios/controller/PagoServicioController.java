@@ -40,6 +40,7 @@ public class PagoServicioController {
 
     private final PagoServicioService pagoServicioService;
     private final com.proyecto.servicios.service.ComprobanteEmailService comprobanteEmailService;
+    private final com.proyecto.servicios.repositorys.cliente.SesionLoginRepository sesionLoginRepository;
 
     @PostMapping(value = "/validar-referencia", produces = MediaType.APPLICATION_JSON_VALUE, consumes = MediaType.APPLICATION_JSON_VALUE)
     @Operation(
@@ -90,10 +91,26 @@ public class PagoServicioController {
     @PostMapping(value = "/enviar-comprobante", produces = MediaType.APPLICATION_JSON_VALUE, consumes = MediaType.APPLICATION_JSON_VALUE)
     @Operation(
         summary = "Enviar o reenviar comprobante digital de pago por correo (Brevo)",
-        description = "Permite enviar o reenviar el comprobante HTML estilizado con el logo del servicio, autorizacion, importe, fecha, leyenda y telefono o referencia segun aplique."
+        description = "Envia o reenvia el comprobante HTML estilizado al correo registrado en la sesion activa del titular."
     )
     public ResponseEntity<com.proyecto.servicios.model.email.ComprobanteEmailResult> enviarComprobante(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
             @RequestBody com.proyecto.servicios.model.email.ComprobantePagoEmailDto request) {
+        if (authHeader != null && !authHeader.trim().isEmpty() && !authHeader.trim().equalsIgnoreCase("Bearer")) {
+            String tokenLimpio = authHeader.replaceAll("(?i)^bearer\\s*", "").trim();
+            sesionLoginRepository.findByTokenSesion(tokenLimpio).ifPresent(sesion -> {
+                if (Boolean.TRUE.equals(sesion.getActiva()) && sesion.getUsuario() != null) {
+                    String correoSesion = (sesion.getUsuario().getCliente() != null
+                            && sesion.getUsuario().getCliente().getCorreoElectronico() != null
+                            && !sesion.getUsuario().getCliente().getCorreoElectronico().isBlank())
+                            ? sesion.getUsuario().getCliente().getCorreoElectronico().trim()
+                            : sesion.getUsuario().getUsername();
+                    if (correoSesion != null && !correoSesion.isBlank()) {
+                        request.setDestinatarioEmail(correoSesion);
+                    }
+                }
+            });
+        }
         log.info("[REST /pagos/enviar-comprobante]: Solicitud de envio de comprobante a: {}, servicio: {}, aut: {}",
                 request.getDestinatarioEmail(), request.getServicio(), request.getNumAutorizacion());
         com.proyecto.servicios.model.email.ComprobanteEmailResult resultado = comprobanteEmailService.enviarComprobantePago(request);

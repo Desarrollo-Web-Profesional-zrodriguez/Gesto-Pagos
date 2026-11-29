@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gestopago_app/app/theme/app_theme.dart';
+import 'package:gestopago_app/core/constants/money_catalogs.dart';
 import 'package:gestopago_app/core/network/api_error.dart';
 import 'package:gestopago_app/core/network/strict_decimal_json.dart';
 import 'package:gestopago_app/core/validation/backend_validators.dart';
@@ -11,6 +12,7 @@ import 'package:gestopago_app/core/widgets/app_feedback.dart';
 import 'package:gestopago_app/core/widgets/modern_selectors.dart';
 import 'package:gestopago_app/core/widgets/otp_code_input.dart';
 import 'package:gestopago_app/features/auth/presentation/session_controller.dart';
+import 'package:gestopago_app/features/catalogos_sistema/data/codigo_postal_repository.dart';
 import 'package:gestopago_app/features/catalogos_sistema/data/nacionalidad_repository.dart';
 import 'package:gestopago_app/features/clientes/data/cliente_models.dart';
 import 'package:gestopago_app/features/clientes/data/cliente_repository.dart';
@@ -52,24 +54,27 @@ class _OnboardingWizardScreenState
   String _estadoCivil = 'Soltero';
   NacionalidadDto? _nacionalidadSeleccionada;
 
-  // Paso 1: Contacto y Domicilio
+  // Paso 1: Contacto y Domicilio (CP -> Colonias exclusivas y Estado/Municipio fijos)
   final _correoCtrl = TextEditingController();
   final _telMovilCtrl = TextEditingController();
   final _telAltCtrl = TextEditingController();
+  final _cpCtrl = TextEditingController();
   final _calleCtrl = TextEditingController();
   final _numExtCtrl = TextEditingController();
   final _numIntCtrl = TextEditingController();
-  final _coloniaCtrl = TextEditingController();
   final _municipioCtrl = TextEditingController();
   final _estadoCtrl = TextEditingController();
-  final _cpCtrl = TextEditingController();
-  final _paisCtrl = TextEditingController(text: 'Mexico');
+  final _paisCtrl = TextEditingController(text: 'México');
+  List<String> _coloniasCp = const [];
+  String? _coloniaSeleccionada;
+  bool _loadingCp = false;
+  String? _cpLookupError;
+  int _cpReqId = 0;
 
-  // Paso 2: Empleo y Saldo Inicial
-  final _ocupacionCtrl = TextEditingController();
+  // Paso 2: Empleo y Catálogos de Ocupación e Ingresos
+  String? _ocupacionSeleccionada;
   final _empresaCtrl = TextEditingController();
-  final _ingresoCtrl = TextEditingController(text: '25000.00');
-  final _saldoInicialCtrl = TextEditingController(text: '1000.00');
+  String _ingresoMensual = '25000.00';
 
   // Paso 3: Seguridad (Contraseña)
   final _passwordCtrl = TextEditingController();
@@ -117,24 +122,78 @@ class _OnboardingWizardScreenState
       _correoCtrl,
       _telMovilCtrl,
       _telAltCtrl,
+      _cpCtrl,
       _calleCtrl,
       _numExtCtrl,
       _numIntCtrl,
-      _coloniaCtrl,
       _municipioCtrl,
       _estadoCtrl,
-      _cpCtrl,
       _paisCtrl,
-      _ocupacionCtrl,
       _empresaCtrl,
-      _ingresoCtrl,
-      _saldoInicialCtrl,
       _passwordCtrl,
       _confirmPasswordCtrl,
     ]) {
       c.dispose();
     }
     super.dispose();
+  }
+
+  Future<void> _onCodigoPostalChanged(String raw) async {
+    final clean = raw.replaceAll(RegExp(r'\D'), '');
+    if (clean.length != 5) {
+      _cpReqId++;
+      setState(() {
+        _loadingCp = false;
+        _cpLookupError = null;
+        _coloniasCp = const [];
+        _coloniaSeleccionada = null;
+        _municipioCtrl.text = '';
+        _estadoCtrl.text = '';
+        _paisCtrl.text = 'México';
+      });
+      return;
+    }
+
+    final reqId = ++_cpReqId;
+    setState(() {
+      _loadingCp = true;
+      _cpLookupError = null;
+      _validationSummary = null;
+    });
+
+    try {
+      final info =
+          await ref.read(codigoPostalRepositoryProvider).consultarPorCp(clean);
+      if (!mounted || reqId != _cpReqId) return;
+      setState(() {
+        _coloniasCp = info.colonias;
+        _estadoCtrl.text = info.estado;
+        _municipioCtrl.text = info.municipio;
+        _paisCtrl.text = info.pais.isNotEmpty ? info.pais : 'México';
+        if (info.colonias.length == 1) {
+          _coloniaSeleccionada = info.colonias.first;
+        } else if (!info.colonias.contains(_coloniaSeleccionada)) {
+          _coloniaSeleccionada = null;
+        }
+        _cpLookupError = null;
+      });
+    } catch (_) {
+      if (!mounted || reqId != _cpReqId) return;
+      setState(() {
+        _coloniasCp = const [];
+        _coloniaSeleccionada = null;
+        _municipioCtrl.text = '';
+        _estadoCtrl.text = '';
+        _paisCtrl.text = 'México';
+        _cpLookupError =
+            'No se encontraron colonias para este código postal. Verifica los 5 dígitos.';
+      });
+      _stepKeys[1].currentState?.validate();
+    } finally {
+      if (mounted && reqId == _cpReqId) {
+        setState(() => _loadingCp = false);
+      }
+    }
   }
 
   void _startOtpTimer(int seconds) {
@@ -160,12 +219,13 @@ class _OnboardingWizardScreenState
     });
 
     try {
-      final res = await ref.read(clienteRepositoryProvider).solicitarOtpOnboarding(
-            correoElectronico: _correoCtrl.text,
-            nombre: _nombreCtrl.text,
-            curp: _curpCtrl.text,
-            rfc: _rfcCtrl.text,
-          );
+      final res =
+          await ref.read(clienteRepositoryProvider).solicitarOtpOnboarding(
+                correoElectronico: _correoCtrl.text,
+                nombre: _nombreCtrl.text,
+                curp: _curpCtrl.text,
+                rfc: _rfcCtrl.text,
+              );
       if (!mounted) return;
       setState(() {
         _codigoOtp = '';
@@ -199,6 +259,13 @@ class _OnboardingWizardScreenState
     });
 
     if (_currentStep < 4) {
+      if (_currentStep == 1 && _loadingCp) {
+        setState(() {
+          _validationSummary =
+              'Espera un momento mientras consultamos las colonias de tu código postal.';
+        });
+        return;
+      }
       final valid = _stepKeys[_currentStep].currentState?.validate() ?? false;
       if (!valid) {
         setState(() {
@@ -260,16 +327,16 @@ class _OnboardingWizardScreenState
           calle: _calleCtrl.text,
           numeroExterior: _numExtCtrl.text,
           numeroInterior: _numIntCtrl.text,
-          colonia: _coloniaCtrl.text,
+          colonia: _coloniaSeleccionada ?? '',
           municipio: _municipioCtrl.text,
           estado: _estadoCtrl.text,
           codigoPostal: _cpCtrl.text,
           pais: _paisCtrl.text,
         ),
-        ocupacion: _ocupacionCtrl.text,
+        ocupacion: _ocupacionSeleccionada ?? '',
         empresa: _empresaCtrl.text,
-        ingresoMensual: StrictDecimal.parse(_ingresoCtrl.text),
-        saldoInicial: StrictDecimal.parse(_saldoInicialCtrl.text),
+        ingresoMensual: StrictDecimal.parse(_ingresoMensual),
+        saldoInicial: StrictDecimal.parse('0.00'),
         password: _passwordCtrl.text,
       );
 
@@ -328,7 +395,7 @@ class _OnboardingWizardScreenState
               style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800),
             ),
             Text(
-              'Proceso guiado con verificación de correo',
+              'Validación en vivo y verificación de correo',
               style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8)),
             ),
           ],
@@ -472,6 +539,7 @@ class _OnboardingWizardScreenState
   ) {
     return Form(
       key: _stepKeys[0],
+      autovalidateMode: AutovalidateMode.onUserInteraction,
       child: Card(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -490,20 +558,26 @@ class _OnboardingWizardScreenState
               TextFormField(
                 controller: _nombreCtrl,
                 textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(labelText: 'Primer nombre *'),
+                decoration: const InputDecoration(
+                  labelText: 'Primer nombre (mín. 3 caracteres) *',
+                ),
                 validator: (v) =>
                     BackendValidators.soloLetrasRequerido(v, 'El nombre'),
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _segundoNombreCtrl,
+                maxLength: 120,
                 textCapitalization: TextCapitalization.words,
                 decoration: const InputDecoration(
-                  labelText: 'Segundo nombre (opcional)',
+                  labelText: 'Segundo(s) nombre(s) (opcional)',
+                  hintText: 'Ej. Carlos Alberto',
+                  counterText: '',
                 ),
                 validator: (v) => BackendValidators.soloLetrasOpcional(
                   v,
                   'El segundo nombre',
+                  max: 120,
                 ),
               ),
               const SizedBox(height: 12),
@@ -511,7 +585,7 @@ class _OnboardingWizardScreenState
                 controller: _paternoCtrl,
                 textCapitalization: TextCapitalization.words,
                 decoration: const InputDecoration(
-                  labelText: 'Apellido paterno *',
+                  labelText: 'Apellido paterno (mín. 3 caracteres) *',
                 ),
                 validator: (v) => BackendValidators.soloLetrasRequerido(
                   v,
@@ -523,7 +597,7 @@ class _OnboardingWizardScreenState
                 controller: _maternoCtrl,
                 textCapitalization: TextCapitalization.words,
                 decoration: const InputDecoration(
-                  labelText: 'Apellido materno *',
+                  labelText: 'Apellido materno (mín. 3 caracteres) *',
                 ),
                 validator: (v) => BackendValidators.soloLetrasRequerido(
                   v,
@@ -630,8 +704,21 @@ class _OnboardingWizardScreenState
   }
 
   Widget _buildStep1Domicilio() {
+    final coloniaOptions = _coloniasCp
+        .map(
+          (c) => SelectOption<String>(
+            value: c,
+            label: c,
+            badge: _cpCtrl.text.trim().length == 5
+                ? 'C.P. ${_cpCtrl.text.trim()}'
+                : null,
+          ),
+        )
+        .toList();
+
     return Form(
       key: _stepKeys[1],
+      autovalidateMode: AutovalidateMode.onUserInteraction,
       child: Card(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -694,10 +781,91 @@ class _OnboardingWizardScreenState
                 ],
               ),
               const Divider(height: 28),
+              const Text(
+                'Domicilio por Código Postal',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.mutedText,
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextFormField(
+                controller: _cpCtrl,
+                keyboardType: TextInputType.number,
+                maxLength: 5,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                onChanged: _onCodigoPostalChanged,
+                decoration: InputDecoration(
+                  labelText: 'Código Postal (5 dígitos) *',
+                  counterText: '',
+                  hintText: '03100',
+                  prefixIcon: const Icon(Icons.markunread_mailbox_outlined),
+                  suffixIcon: _loadingCp
+                      ? const Padding(
+                          padding: EdgeInsets.all(12),
+                          child: SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        )
+                      : (_coloniasCp.isNotEmpty
+                          ? const Icon(
+                              Icons.check_circle,
+                              color: AppColors.accent,
+                              size: 20,
+                            )
+                          : null),
+                  helperText: _coloniasCp.isNotEmpty
+                      ? '${_coloniasCp.length} ${_coloniasCp.length == 1 ? 'colonia disponible' : 'colonias disponibles'} para este C.P.'
+                      : 'Ingresa 5 dígitos para cargar estado y colonias oficiales',
+                ),
+                validator: (v) {
+                  final baseErr = BackendValidators.codigoPostal(v);
+                  if (baseErr != null) return baseErr;
+                  if (_cpLookupError != null) return _cpLookupError;
+                  if (!_loadingCp && _coloniasCp.isEmpty) {
+                    return 'Ingresa un código postal válido con colonias registradas.';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 12),
+              ModernSelectField<String>(
+                label: 'Colonia (según C.P.) *',
+                sheetTitle: 'Selecciona la colonia de tu C.P.',
+                placeholder: _loadingCp
+                    ? 'Consultando colonias...'
+                    : (_coloniasCp.isNotEmpty
+                        ? 'Selecciona tu colonia'
+                        : 'Ingresa primero tu código postal'),
+                leadingIcon: Icons.location_city_outlined,
+                enabled: !_loadingCp && _coloniasCp.isNotEmpty,
+                searchable: _coloniasCp.length > 6,
+                searchHint: 'Buscar colonia de este C.P....',
+                value: _coloniaSeleccionada,
+                options: coloniaOptions,
+                onChanged: (val) => setState(() => _coloniaSeleccionada = val),
+                validator: (val) {
+                  if (val == null || val.trim().isEmpty) {
+                    return 'Selecciona una colonia perteneciente a tu código postal.';
+                  }
+                  if (_coloniasCp.isNotEmpty && !_coloniasCp.contains(val)) {
+                    return 'Selecciona una colonia válida de este código postal.';
+                  }
+                  return BackendValidators.calleOColonia(
+                    val,
+                    'La colonia',
+                    max: 100,
+                  );
+                },
+              ),
+              const SizedBox(height: 12),
               TextFormField(
                 controller: _calleCtrl,
                 decoration: const InputDecoration(
-                  labelText: 'Calle (sin carácter "#") *',
+                  labelText: 'Calle (mín. 3 caracteres, sin "#") *',
                   hintText: 'Av. Insurgentes Sur',
                 ),
                 validator: (v) =>
@@ -737,34 +905,18 @@ class _OnboardingWizardScreenState
               ),
               const SizedBox(height: 12),
               TextFormField(
-                controller: _coloniaCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Colonia (sin "#") *',
-                ),
-                validator: (v) =>
-                    BackendValidators.calleOColonia(v, 'La colonia', max: 100),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
                 controller: _municipioCtrl,
+                readOnly: true,
                 decoration: const InputDecoration(
-                  labelText: 'Municipio / Alcaldía *',
+                  labelText: 'Municipio / Alcaldía (por C.P.)',
+                  filled: true,
+                  suffixIcon: Icon(Icons.lock_outline, size: 18),
+                  hintText: 'Se completa con tu C.P.',
                 ),
-                validator: (v) => BackendValidators.soloLetrasRequerido(
+                validator: (v) => BackendValidators.ubicacionGeografica(
                   v,
                   'El municipio',
-                  min: 2,
-                  max: 100,
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _estadoCtrl,
-                decoration: const InputDecoration(labelText: 'Estado *'),
-                validator: (v) => BackendValidators.soloLetrasRequerido(
-                  v,
-                  'El estado',
-                  min: 2,
+                  min: 3,
                   max: 100,
                 ),
               ),
@@ -772,27 +924,39 @@ class _OnboardingWizardScreenState
               Row(
                 children: [
                   Expanded(
+                    flex: 3,
                     child: TextFormField(
-                      controller: _cpCtrl,
-                      keyboardType: TextInputType.number,
-                      maxLength: 5,
-                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      controller: _estadoCtrl,
+                      readOnly: true,
                       decoration: const InputDecoration(
-                        labelText: 'Código Postal *',
-                        counterText: '',
+                        labelText: 'Estado (por C.P.)',
+                        filled: true,
+                        suffixIcon: Icon(Icons.lock_outline, size: 18),
+                        hintText: 'Se completa con tu C.P.',
                       ),
-                      validator: BackendValidators.codigoPostal,
+                      validator: (v) => BackendValidators.ubicacionGeografica(
+                        v,
+                        'El estado',
+                        min: 3,
+                        max: 100,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
+                    flex: 2,
                     child: TextFormField(
                       controller: _paisCtrl,
-                      decoration: const InputDecoration(labelText: 'País *'),
-                      validator: (v) => BackendValidators.soloLetrasRequerido(
+                      readOnly: true,
+                      decoration: const InputDecoration(
+                        labelText: 'País',
+                        filled: true,
+                        suffixIcon: Icon(Icons.lock_outline, size: 18),
+                      ),
+                      validator: (v) => BackendValidators.ubicacionGeografica(
                         v,
                         'El país',
-                        min: 2,
+                        min: 3,
                         max: 50,
                       ),
                     ),
@@ -807,8 +971,17 @@ class _OnboardingWizardScreenState
   }
 
   Widget _buildStep2Apertura() {
+    final ocupacionOptions = buildOcupacionSelectOptions(
+      currentValue: _ocupacionSeleccionada,
+    );
+    final ingresoOptions = buildMoneySelectOptions(
+      kIngresoMensualPresets,
+      currentValue: _ingresoMensual,
+    );
+
     return Form(
       key: _stepKeys[2],
+      autovalidateMode: AutovalidateMode.onUserInteraction,
       child: Card(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -816,7 +989,7 @@ class _OnboardingWizardScreenState
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                'Perfil Laboral y Apertura',
+                'Perfil Laboral e Ingresos',
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w800,
@@ -824,54 +997,50 @@ class _OnboardingWizardScreenState
                 ),
               ),
               const SizedBox(height: 14),
-              TextFormField(
-                controller: _ocupacionCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Ocupación / Profesión *',
-                ),
-                validator: (v) => BackendValidators.soloLetrasRequerido(
-                  v,
-                  'La ocupación',
-                  min: 3,
-                  max: 100,
-                ),
+              ModernSelectField<String>(
+                label: 'Ocupación / Profesión *',
+                sheetTitle: 'Selecciona tu ocupación',
+                placeholder: 'Selecciona tu ocupación',
+                leadingIcon: Icons.work_outline,
+                searchable: true,
+                searchHint: 'Buscar ocupación o sector...',
+                value: _ocupacionSeleccionada,
+                options: ocupacionOptions,
+                onChanged: (val) =>
+                    setState(() => _ocupacionSeleccionada = val),
+                validator: (v) {
+                  if (v == null || v.trim().isEmpty) {
+                    return 'Selecciona tu ocupación o profesión.';
+                  }
+                  return BackendValidators.soloLetrasRequerido(
+                    v,
+                    'La ocupación',
+                    min: 3,
+                    max: 100,
+                  );
+                },
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _empresaCtrl,
                 decoration: const InputDecoration(
-                  labelText: 'Empresa o centro de trabajo (sin "#") *',
+                  labelText: 'Empresa o centro de trabajo (mín. 3 caracteres) *',
                 ),
                 validator: BackendValidators.empresa,
               ),
               const SizedBox(height: 12),
-              TextFormField(
-                controller: _ingresoCtrl,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
-                  labelText: 'Ingreso mensual estimado *',
-                  prefixText: r'$ ',
-                  suffixText: 'MXN',
-                ),
+              ModernSelectField<String>(
+                label: 'Ingreso mensual estimado *',
+                sheetTitle: 'Selecciona tu ingreso mensual',
+                leadingIcon: Icons.payments_outlined,
+                mono: true,
+                value: _ingresoMensual,
+                options: ingresoOptions,
+                onChanged: (val) => setState(() => _ingresoMensual = val),
                 validator: (v) => BackendValidators.montoDecimal(
                   v,
                   'El ingreso mensual',
                   min: 0.01,
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _saldoInicialCtrl,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
-                  labelText: 'Saldo inicial de apertura *',
-                  prefixText: r'$ ',
-                  suffixText: 'MXN',
-                ),
-                validator: (v) => BackendValidators.montoDecimal(
-                  v,
-                  'El saldo inicial',
-                  min: 0.00,
                 ),
               ),
             ],
@@ -888,12 +1057,16 @@ class _OnboardingWizardScreenState
       ('Al menos una mayúscula (A-Z)', RegExp(r'[A-Z]').hasMatch(pass)),
       ('Al menos una minúscula (a-z)', RegExp(r'[a-z]').hasMatch(pass)),
       ('Al menos un número (0-9)', RegExp(r'\d').hasMatch(pass)),
-      ('Un carácter especial (!@#\$%*)', RegExp(r'[^a-zA-Z0-9\s]').hasMatch(pass)),
+      (
+        'Un carácter especial (!@#\$%*)',
+        RegExp(r'[^a-zA-Z0-9\s]').hasMatch(pass)
+      ),
     ];
     final passedCount = rules.where((r) => r.$2).length;
 
     return Form(
       key: _stepKeys[3],
+      autovalidateMode: AutovalidateMode.onUserInteraction,
       child: Card(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -912,7 +1085,12 @@ class _OnboardingWizardScreenState
               TextFormField(
                 controller: _passwordCtrl,
                 obscureText: _obscurePass,
-                onChanged: (_) => setState(() {}),
+                onChanged: (_) {
+                  setState(() {});
+                  if (_confirmPasswordCtrl.text.isNotEmpty) {
+                    _stepKeys[3].currentState?.validate();
+                  }
+                },
                 decoration: InputDecoration(
                   labelText: 'Contraseña segura *',
                   suffixIcon: IconButton(
@@ -1196,7 +1374,7 @@ class _OnboardingWizardScreenState
               onChange: (val) {
                 setState(() {
                   _codigoOtp = val;
-                  if (_otpFieldError != null) _otpFieldError = null;
+                  _otpFieldError = BackendValidators.codigoOtp(val);
                 });
               },
             ),
@@ -1227,10 +1405,9 @@ class _OnboardingWizardScreenState
                     style: TextStyle(fontSize: 12, color: AppColors.mutedText),
                   ),
                   TextButton.icon(
-                    onPressed:
-                        (_sendingOtp || _submitting)
-                            ? null
-                            : () => _enviarCodigoOtp(esReenvio: true),
+                    onPressed: (_sendingOtp || _submitting)
+                        ? null
+                        : () => _enviarCodigoOtp(esReenvio: true),
                     icon: _sendingOtp
                         ? const SizedBox(
                             width: 14,
@@ -1238,7 +1415,8 @@ class _OnboardingWizardScreenState
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.refresh, size: 16),
-                    label: Text(_sendingOtp ? 'Enviando...' : 'Reenviar código'),
+                    label:
+                        Text(_sendingOtp ? 'Enviando...' : 'Reenviar código'),
                   ),
                 ],
               ),
@@ -1297,7 +1475,8 @@ class _OnboardingWizardScreenState
                     const Text(
                       'Tu correo electrónico fue verificado y tu cuenta digital a 16 dígitos ya está activa.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 13, color: AppColors.mutedText),
+                      style:
+                          TextStyle(fontSize: 13, color: AppColors.mutedText),
                     ),
                     const SizedBox(height: 18),
                     Container(
@@ -1488,7 +1667,11 @@ class _StepHeader extends StatelessWidget {
                               ? AppColors.accent
                               : const Color(0xFFCBD5E1),
                       child: done
-                          ? const Icon(Icons.check, size: 12, color: Colors.white)
+                          ? const Icon(
+                              Icons.check,
+                              size: 12,
+                              color: Colors.white,
+                            )
                           : Text(
                               '${idx + 1}',
                               style: const TextStyle(

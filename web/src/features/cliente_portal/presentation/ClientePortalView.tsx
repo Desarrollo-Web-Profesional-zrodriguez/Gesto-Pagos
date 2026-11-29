@@ -90,6 +90,7 @@ export const ClientePortalView: React.FC = () => {
   const [selectedProducto, setSelectedProducto] = useState<ProductItemDto | null>(null);
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const [renewingSession, setRenewingSession] = useState(false);
+  const [autoOpenTotpSetup, setAutoOpenTotpSetup] = useState(false);
 
   const changeTab = (next: PortalTab) => {
     setTab(next);
@@ -296,7 +297,12 @@ export const ClientePortalView: React.FC = () => {
             <CatalogoTab onSelectProducto={(prod) => setSelectedProducto(prod)} />
           )}
           {tab === 'historial' && <HistorialTab key={historyRefreshKey} />}
-          {tab === 'perfil' && <PerfilTab />}
+          {tab === 'perfil' && (
+            <PerfilTab
+              autoOpenTotpSetup={autoOpenTotpSetup}
+              onTotpSetupOpened={() => setAutoOpenTotpSetup(false)}
+            />
+          )}
         </main>
       </div>
 
@@ -333,6 +339,10 @@ export const ClientePortalView: React.FC = () => {
         producto={selectedProducto}
         onClose={() => setSelectedProducto(null)}
         onPaymentCompleted={() => setHistoryRefreshKey((n) => n + 1)}
+        onConfigureTwoFa={() => {
+          setAutoOpenTotpSetup(true);
+          changeTab('perfil');
+        }}
       />
     </div>
   );

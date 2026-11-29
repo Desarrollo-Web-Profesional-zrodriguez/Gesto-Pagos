@@ -1,10 +1,8 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gestopago_app/app/theme/app_theme.dart';
-import 'package:gestopago_app/core/biometrics/face_embedding_provider.dart';
-import 'package:gestopago_app/core/biometrics/fingerprint_auth_service.dart';
+import 'package:gestopago_app/core/network/api_error.dart';
 import 'package:gestopago_app/core/network/strict_decimal_json.dart';
 import 'package:gestopago_app/core/validation/backend_validators.dart';
 import 'package:gestopago_app/core/widgets/app_feedback.dart';
@@ -15,8 +13,6 @@ import 'package:gestopago_app/features/pagos/presentation/pago_resultado_views.d
 import 'package:uuid/uuid.dart';
 
 enum _PagoPhase { captura, confirmacion, rechazado }
-
-enum _TwoFaMode { token, password, rostro, huella }
 
 class PagoScreen extends ConsumerStatefulWidget {
   const PagoScreen({
@@ -42,23 +38,29 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
   final _montoCtrl = TextEditingController();
   final _telefonoCtrl = TextEditingController();
   final _referenciaCtrl = TextEditingController();
-  final _correoCtrl = TextEditingController();
-  final _twoFaPassCtrl = TextEditingController();
+  final _totpCtrl = TextEditingController();
 
   String _idempotencyKey = _generateKey();
   _PagoPhase _phase = _PagoPhase.captura;
-  _TwoFaMode _twoFaMode = _TwoFaMode.token;
-  bool _obscureTwoFaPass = true;
-  bool _huellaDisponible = false;
   bool _validating = false;
   bool _submitting = false;
+  bool _resendingFailedTicket = false;
   bool _confirmadoExplicitamente = false;
   ValidarReferenciaResponseDto? _validacionResult;
+  PagoServicioResponseDto? _comprobanteFallido;
   Object? _error;
   String? _validationSummary;
 
   static String _generateKey() =>
       'gp-${const Uuid().v4().replaceAll('-', '').substring(0, 20)}';
+
+  String get _correoSesion {
+    final session = ref.read(sessionControllerProvider);
+    return (session.cliente?.correoElectronico ??
+            session.loginResponse?.username ??
+            '')
+        .trim();
+  }
 
   @override
   void initState() {
@@ -67,21 +69,6 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
     if (p.esPrecioFijo && p.precio != null) {
       _montoCtrl.text = StrictDecimal.fromDouble(p.precio!).toStrictLiteral();
     }
-    final session = ref.read(sessionControllerProvider);
-    _correoCtrl.text = session.cliente?.correoElectronico ??
-        session.loginResponse?.username ??
-        '';
-    _checkFingerprint();
-  }
-
-  Future<void> _checkFingerprint() async {
-    if (kIsWeb) return;
-    final ok = await ref
-        .read(fingerprintAuthServiceProvider)
-        .estaDisponibleEnTelefono();
-    if (mounted) {
-      setState(() => _huellaDisponible = ok);
-    }
   }
 
   @override
@@ -89,8 +76,7 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
     _montoCtrl.dispose();
     _telefonoCtrl.dispose();
     _referenciaCtrl.dispose();
-    _correoCtrl.dispose();
-    _twoFaPassCtrl.dispose();
+    _totpCtrl.dispose();
     super.dispose();
   }
 
@@ -178,69 +164,24 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
   }
 
   Future<String?> _resolve2FaSecret() async {
-    final token = ref.read(sessionControllerProvider).token;
-    switch (_twoFaMode) {
-      case _TwoFaMode.token:
-        if (token == null || token.isEmpty) {
-          setState(() {
-            _validationSummary =
-                'Tu sesión no está disponible. Inicia sesión nuevamente.';
-          });
-          return null;
-        }
-        return token;
-      case _TwoFaMode.password:
-        final pass = _twoFaPassCtrl.text.trim();
-        if (pass.isEmpty) {
-          setState(() {
-            _validationSummary =
-                'Ingresa tu contraseña de cuenta para autorizar el pago.';
-          });
-          return null;
-        }
-        return pass;
-      case _TwoFaMode.rostro:
-        final embedding =
-            await ref.read(faceEmbeddingProvider).captureFacialEmbedding(
-                  context,
-                  title: 'Autorizar Pago con Rostro',
-                  subtitle:
-                      'Mira de frente a la cámara para autorizar este cargo',
-                );
-        if (embedding == null || embedding.isEmpty) {
-          if (mounted) {
-            setState(() {
-              _validationSummary =
-                  'Completa el escaneo facial o elige otro método para autorizar el pago.';
-            });
-          }
-          return null;
-        }
-        return embedding;
-      case _TwoFaMode.huella:
-        final authRes = await ref
-            .read(fingerprintAuthServiceProvider)
-            .autenticarConHuella(
-              motivo: 'Confirma tu identidad para autorizar el pago',
-            );
-        if (!authRes.autenticado) {
-          if (mounted) {
-            setState(() {
-              _error = authRes.mensaje ?? 'Verificación biométrica cancelada.';
-            });
-          }
-          return null;
-        }
-        if (token == null || token.isEmpty) {
-          if (mounted) {
-            setState(() {
-              _error = 'Tu sesión expiró. Inicia sesión nuevamente.';
-            });
-          }
-          return null;
-        }
-        return token;
+    final totpActivo =
+        ref.read(sessionControllerProvider).tieneGoogleAuthenticator;
+    if (!totpActivo) {
+      setState(() {
+        _validationSummary =
+            'Debes configurar y activar Google Authenticator dentro de Mi Perfil para poder comprar.';
+      });
+      return null;
     }
+    final code = _totpCtrl.text.replaceAll(RegExp(r'\D'), '');
+    if (code.length != 6) {
+      setState(() {
+        _validationSummary =
+            'Ingresa el código de 6 dígitos de Google Authenticator para autorizar el pago.';
+      });
+      return null;
+    }
+    return code;
   }
 
   Future<void> _submit() async {
@@ -258,16 +199,6 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
             'Tu saldo disponible es insuficiente para cubrir esta operación.';
       });
       return;
-    }
-    if (_correoCtrl.text.trim().isNotEmpty) {
-      final emailErr = BackendValidators.email(
-        _correoCtrl.text,
-        requiredField: false,
-      );
-      if (emailErr != null) {
-        setState(() => _validationSummary = emailErr);
-        return;
-      }
     }
     if (!_confirmadoExplicitamente) {
       setState(() {
@@ -300,6 +231,7 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
       final p = widget.producto;
       final montoToSend = StrictDecimal.tryParse(_montoCtrl.text) ??
           StrictDecimal.fromDouble(val.montoValidado ?? p.precio ?? 0);
+      final correoSesion = _correoSesion;
 
       final req = PagoServicioRequestDto(
         numCuenta: numCuenta,
@@ -315,9 +247,7 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
             ? (val.referenciaNormalizada ?? _referenciaCtrl.text)
             : null,
         codigo2fa: factor2fa,
-        correoElectronico: _correoCtrl.text.trim().isNotEmpty
-            ? _correoCtrl.text.trim()
-            : null,
+        correoElectronico: correoSesion.isNotEmpty ? correoSesion : null,
       );
 
       final result = await ref.read(pagoRepositoryProvider).realizarPago(
@@ -341,7 +271,7 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
               builder: (_) => PagoComprobanteScreen(
                 comprobante: comprobante,
                 tipoFront: p.tipoFront,
-                destinatarioDefault: _correoCtrl.text.trim(),
+                destinatarioDefault: correoSesion,
                 nombreDefault: ref
                     .read(sessionControllerProvider)
                     .loginResponse
@@ -372,9 +302,15 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
             .read(sessionControllerProvider.notifier)
             .refrescarSaldoActual();
       } catch (_) {}
+      ref.read(historyRefreshSignalProvider.notifier).bump();
       if (!mounted) return;
+      PagoServicioResponseDto? compFallido;
+      if (e is ApiException && e.comprobanteRaw != null) {
+        compFallido = PagoServicioResponseDto.fromJson(e.comprobanteRaw!);
+      }
       setState(() {
         _error = e;
+        _comprobanteFallido = compFallido;
         _phase = _PagoPhase.rechazado;
       });
     } finally {
@@ -382,11 +318,84 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
     }
   }
 
+  Future<void> _reenviarTicketFallido(PagoServicioResponseDto ticket) async {
+    final destino = _correoSesion;
+    if (destino.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('No se encontró un correo activo en tu sesión.'),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _resendingFailedTicket = true);
+    try {
+      final session = ref.read(sessionControllerProvider);
+      final res = await ref.read(pagoRepositoryProvider).enviarComprobante(
+            ComprobanteEmailDto(
+              destinatarioEmail: destino,
+              destinatarioNombre: session.loginResponse?.nombreCliente ??
+                  session.cliente?.nombreCompleto,
+              numAutorizacion: ticket.numAutorizacion ?? 'NO AUTORIZADO',
+              idTx: ticket.idTx,
+              upc: ticket.upc.isNotEmpty ? ticket.upc : null,
+              numCuenta: ticket.numCuenta,
+              idServicio: ticket.idServicio,
+              servicio: ticket.servicio,
+              idProducto: ticket.idProducto,
+              producto: ticket.producto,
+              telefono: ticket.telefono,
+              referencia: ticket.referencia,
+              montoPagado: ticket.montoPagado,
+              legend: resolverLeyendaComprobante(
+                ticket.legend ?? widget.producto.legend,
+                ticket.servicio,
+                exitoso: false,
+              ),
+              fechaProveedor: ticket.fechaProveedor,
+              horaLocal: ticket.horaLocal,
+              logoUrl: ticket.urlLogo,
+              tipoFront: widget.producto.tipoFront,
+              exitoso: false,
+              codigoRespuesta:
+                  ticket.codigo.isNotEmpty ? ticket.codigo : '-1',
+              motivoRechazo: ticket.detalleProveedor ?? ticket.mensaje,
+              saldoDisponibleActual: ticket.saldoDisponibleActual,
+            ),
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+            res.enviado
+                ? res.mensaje
+                : '${res.mensaje} ${res.errorDetalle ?? ''}'.trim(),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('No fue posible enviar el ticket: $e'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _resendingFailedTicket = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = widget.producto;
     final cuenta = ref.watch(sessionControllerProvider).cuentaPrincipal;
-    final stepIndex = _phase == _PagoPhase.captura ? 0 : 1;
+    final stepIndex = _phase == _PagoPhase.captura
+        ? 0
+        : (_phase == _PagoPhase.confirmacion ? 1 : 2);
 
     return Scaffold(
       appBar: AppBar(
@@ -550,6 +559,7 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
             padding: const EdgeInsets.all(16),
             child: Form(
               key: _formKey,
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -927,26 +937,53 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                TextFormField(
-                  controller: _correoCtrl,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(
-                    labelText: 'Correo para comprobante digital (opcional)',
-                    prefixIcon: Icon(Icons.email_outlined),
-                    hintText: 'cliente@dominio.com',
+                if (_correoSesion.isNotEmpty) ...[
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      const Icon(
+                        Icons.mail_outline_rounded,
+                        size: 16,
+                        color: AppColors.mutedText,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: RichText(
+                          text: TextSpan(
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: AppColors.mutedText,
+                              height: 1.35,
+                            ),
+                            children: [
+                              const TextSpan(
+                                text: 'Te enviaremos tu comprobante a ',
+                              ),
+                              TextSpan(
+                                text: _correoSesion,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.primary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 16),
+                  const Divider(height: 24, color: Color(0xFFF1F5F9)),
+                ],
                 const Row(
                   children: [
                     Icon(
-                      Icons.verified_user_outlined,
+                      Icons.phonelink_lock_outlined,
                       size: 16,
                       color: AppColors.secondary,
                     ),
                     SizedBox(width: 6),
                     Text(
-                      'CONFIRMACIÓN DE SEGURIDAD (2FA)',
+                      'GOOGLE AUTHENTICATOR (2FA)',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w800,
@@ -957,100 +994,51 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
                   ],
                 ),
                 const SizedBox(height: 10),
-                SegmentedButton<_TwoFaMode>(
-                  segments: [
-                    const ButtonSegment(
-                      value: _TwoFaMode.token,
-                      label: Text('Sesión'),
-                      icon: Icon(Icons.verified_user_outlined, size: 17),
+                if (ref
+                    .watch(sessionControllerProvider)
+                    .tieneGoogleAuthenticator) ...[
+                  const Text(
+                    'Ingresa el código temporal de 6 dígitos generado por Google Authenticator para autorizar tu compra:',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: AppColors.mutedText,
                     ),
-                    const ButtonSegment(
-                      value: _TwoFaMode.password,
-                      label: Text('Contraseña'),
-                      icon: Icon(Icons.lock_outline, size: 17),
-                    ),
-                    if (ref
-                            .watch(sessionControllerProvider)
-                            .tieneBiometriaFacial &&
-                        ref.watch(faceEmbeddingProvider).isCameraSupported)
-                      const ButtonSegment(
-                        value: _TwoFaMode.rostro,
-                        label: Text('Rostro'),
-                        icon: Icon(Icons.face_retouching_natural, size: 17),
-                      ),
-                    if (_huellaDisponible)
-                      const ButtonSegment(
-                        value: _TwoFaMode.huella,
-                        label: Text('Huella'),
-                        icon: Icon(Icons.fingerprint, size: 17),
-                      ),
-                  ],
-                  selected: {_twoFaMode},
-                  onSelectionChanged: (val) {
-                    setState(() {
-                      _twoFaMode = val.first;
-                      _twoFaPassCtrl.clear();
-                      _validationSummary = null;
-                    });
-                  },
-                ),
-                const SizedBox(height: 10),
-                if (_twoFaMode == _TwoFaMode.token)
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: AppColors.skySoft,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Text(
-                      'Se autorizará la operación mediante tu sesión segura activa.',
-                      style: TextStyle(fontSize: 12, color: AppColors.sky950),
-                    ),
-                  )
-                else if (_twoFaMode == _TwoFaMode.password)
+                  ),
+                  const SizedBox(height: 10),
                   TextField(
-                    controller: _twoFaPassCtrl,
-                    obscureText: _obscureTwoFaPass,
-                    decoration: InputDecoration(
-                      labelText: 'Contraseña de tu cuenta',
-                      prefixIcon: const Icon(Icons.lock_outline),
-                      suffixIcon: IconButton(
-                        onPressed: () => setState(
-                          () => _obscureTwoFaPass = !_obscureTwoFaPass,
-                        ),
-                        icon: Icon(
-                          _obscureTwoFaPass
-                              ? Icons.visibility_outlined
-                              : Icons.visibility_off_outlined,
-                        ),
+                    controller: _totpCtrl,
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    onChanged: (_) {
+                      if (_validationSummary != null) {
+                        setState(() => _validationSummary = null);
+                      }
+                    },
+                    decoration: const InputDecoration(
+                      labelText: 'Código de 6 dígitos (Google Authenticator)',
+                      counterText: '',
+                      hintText: '000000',
+                      prefixIcon: Icon(Icons.pin_outlined),
+                    ),
+                  ),
+                ] else
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.amberSoft,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: AppColors.warning.withValues(alpha: 0.4),
                       ),
                     ),
-                  )
-                else if (_twoFaMode == _TwoFaMode.rostro)
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: AppColors.emeraldSoft,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
                     child: const Text(
-                      'Al confirmar el pago se abrirá la cámara frontal para verificar tu rostro registrado.',
+                      'Para poder comprar o pagar servicios debes configurar y activar Google Authenticator dentro de la pestaña Mi Perfil.',
                       style: TextStyle(
                         fontSize: 12,
-                        color: Color(0xFF065F46),
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF92400E),
                       ),
-                    ),
-                  )
-                else
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: AppColors.skySoft,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Text(
-                      'Al confirmar el pago se solicitará la huella digital registrada en este dispositivo.',
-                      style: TextStyle(fontSize: 12, color: AppColors.sky950),
                     ),
                   ),
                 const SizedBox(height: 12),
@@ -1110,10 +1098,13 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
                         style: FilledButton.styleFrom(
                           backgroundColor: AppColors.accent,
                         ),
-                        onPressed:
-                            (_submitting || val.saldoSuficiente == false)
-                                ? null
-                                : _submit,
+                        onPressed: (_submitting ||
+                                val.saldoSuficiente == false ||
+                                !ref
+                                    .watch(sessionControllerProvider)
+                                    .tieneGoogleAuthenticator)
+                            ? null
+                            : _submit,
                         icon: _submitting
                             ? const SizedBox(
                                 width: 18,
@@ -1142,69 +1133,267 @@ class _PagoScreenState extends ConsumerState<PagoScreen> {
   }
 
   Widget _buildPhase3CRechazado() {
+    final p = widget.producto;
+    final cuenta = ref.read(sessionControllerProvider).cuentaPrincipal;
+    final apiEx = _error is ApiException ? _error as ApiException : null;
+    final comp = _comprobanteFallido;
+    final codigoResp = (comp != null && comp.codigo.isNotEmpty)
+        ? comp.codigo
+        : (apiEx?.codigoGestoPago?.isNotEmpty == true
+            ? apiEx!.codigoGestoPago!
+            : '-1');
+    final upcRechazo = (comp != null && comp.upc.isNotEmpty)
+        ? comp.upc
+        : (apiEx?.upcPendiente ?? '');
+    final montoIntentado = comp?.montoPagado ??
+        (StrictDecimal.tryParse(_montoCtrl.text)?.asDouble ?? p.precio ?? 0.0);
+    final respuestaPago = sintetizarRespuestaProveedor(
+      codigoResp,
+      (comp?.detalleProveedor != null &&
+              comp!.detalleProveedor!.trim().isNotEmpty)
+          ? comp.detalleProveedor!.trim()
+          : _error?.toString(),
+    );
+    final saldoIntacto =
+        comp?.saldoDisponibleActual ?? cuenta?.saldo?.saldoDisponible;
+    final refOTel = (comp?.referencia != null && comp!.referencia!.isNotEmpty)
+        ? comp.referencia!
+        : (_referenciaCtrl.text.trim().isNotEmpty
+            ? _referenciaCtrl.text.trim()
+            : ((comp?.telefono != null && comp!.telefono!.isNotEmpty)
+                ? comp.telefono!
+                : (_telefonoCtrl.text.trim().isNotEmpty
+                    ? _telefonoCtrl.text.trim()
+                    : '-')));
+
+    final ticketParaCorreo = comp ??
+        PagoServicioResponseDto(
+          exitoso: false,
+          codigo: codigoResp,
+          mensaje: 'Ticket de Pago Fallido (Código $codigoResp)',
+          detalleProveedor: respuestaPago,
+          numAutorizacion: 'NO AUTORIZADO',
+          upc: upcRechazo,
+          numCuenta: cuenta?.numeroCuenta ?? '',
+          idServicio: p.idServicio,
+          servicio: p.servicio,
+          idProducto: p.idProducto,
+          producto: p.producto,
+          telefono:
+              _telefonoCtrl.text.trim().isNotEmpty ? _telefonoCtrl.text.trim() : null,
+          referencia: _referenciaCtrl.text.trim().isNotEmpty
+              ? _referenciaCtrl.text.trim()
+              : null,
+          montoPagado: montoIntentado,
+          saldoDisponibleActual: saldoIntacto,
+          legend: resolverLeyendaComprobante(p.legend, p.servicio, exitoso: false),
+          urlLogo: p.urlLogo,
+          emailEnviado: false,
+        );
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
-          padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-            color: AppColors.roseSoft,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AppColors.danger.withValues(alpha: 0.35)),
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(
+              color: AppColors.danger.withValues(alpha: 0.4),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: AppColors.primary.withValues(alpha: 0.06),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
           ),
           child: Column(
             children: [
-              const Icon(Icons.cancel_outlined, color: AppColors.danger, size: 48),
-              const SizedBox(height: 10),
-              const Text(
-                'Operación Rechazada',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: Color(0xFF881337),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(20),
+                decoration: const BoxDecoration(
+                  color: AppColors.roseSoft,
+                  borderRadius: BorderRadius.vertical(
+                    top: Radius.circular(21),
+                  ),
+                ),
+                child: Column(
+                  children: [
+                    const CircleAvatar(
+                      radius: 26,
+                      backgroundColor: AppColors.danger,
+                      child: Icon(
+                        Icons.close_rounded,
+                        color: Colors.white,
+                        size: 30,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Ticket de Pago Fallido',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF881337),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      formatMxn(montoIntentado),
+                      style: const TextStyle(
+                        color: Color(0xFF881337),
+                        fontSize: 28,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Sin cargo aplicado · Retención liberada inmediatamente',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF047857),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 6),
-              Text(
-                _error?.toString() ?? 'No fue posible procesar el pago.',
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 13, color: Color(0xFF9F1239)),
+              Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Folio UPC',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: AppColors.mutedText,
+                          ),
+                        ),
+                        upcRechazo.isNotEmpty
+                            ? CopyChip(
+                                value: upcRechazo,
+                                copyLabel: 'Folio UPC de ticket fallido',
+                              )
+                            : const Text(
+                                'No asignado',
+                                style: TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 12.5,
+                                  color: AppColors.mutedText,
+                                ),
+                              ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    _SummaryRow(
+                      'Estatus de autorización',
+                      'NO AUTORIZADO',
+                      bold: true,
+                      valueColor: AppColors.danger,
+                    ),
+                    _SummaryRow(
+                      'Código respuesta GestoPago',
+                      codigoResp,
+                      bold: true,
+                    ),
+                    _SummaryRow(
+                      'Servicio / Producto',
+                      '${ticketParaCorreo.servicio} · ${ticketParaCorreo.producto}',
+                    ),
+                    _SummaryRow(
+                      'Cuenta (sin afectación)',
+                      maskCuenta(ticketParaCorreo.numCuenta),
+                    ),
+                    _SummaryRow('Referencia / Teléfono', refOTel),
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: AppColors.roseSoft,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: AppColors.danger.withValues(alpha: 0.25),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'DETALLE DEL PROVEEDOR GESTOPAGO',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.6,
+                              color: Color(0xFF9F1239),
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            respuestaPago,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF881337),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 20, color: Color(0xFFF1F5F9)),
+                    if (saldoIntacto != null)
+                      _SummaryRow(
+                        'Saldo disponible intacto',
+                        formatMxn(saldoIntacto),
+                        bold: true,
+                        valueColor: const Color(0xFF047857),
+                      ),
+                    _SummaryRow(
+                      'Ticket por correo',
+                      ticketParaCorreo.emailEnviado == true
+                          ? 'Enviado a tu correo'
+                          : 'Disponible para envío',
+                    ),
+                    const SizedBox(height: 10),
+                    AclaracionesSoporteCard(
+                      legend: ticketParaCorreo.legend ?? p.legend,
+                      servicio: ticketParaCorreo.servicio,
+                      exitoso: false,
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
         ),
-        const SizedBox(height: 12),
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AppColors.border),
-          ),
-          child: const Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(
-                Icons.info_outline,
-                color: Color(0xFFD97706),
-                size: 19,
-              ),
-              SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'La retención preventiva en tu cuenta fue liberada inmediatamente; no se aplicó ningún cargo a tu saldo disponible.',
-                  style: TextStyle(fontSize: 12.5, color: AppColors.primary),
-                ),
-              ),
-            ],
-          ),
+        const SizedBox(height: 14),
+        OutlinedButton.icon(
+          onPressed: _resendingFailedTicket
+              ? null
+              : () => _reenviarTicketFallido(ticketParaCorreo),
+          icon: _resendingFailedTicket
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.email_outlined),
+          label: const Text('Enviar o reenviar ticket fallido por correo'),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 10),
         FilledButton.icon(
           onPressed: () {
             setState(() {
               _idempotencyKey = _generateKey();
               _validacionResult = null;
+              _comprobanteFallido = null;
               _confirmadoExplicitamente = false;
               _error = null;
               _phase = _PagoPhase.captura;

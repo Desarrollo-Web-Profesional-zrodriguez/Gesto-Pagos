@@ -47,10 +47,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [errors, setErrors] = useState<FieldErrors<LoginField>>({});
   const [apiError, setApiError] = useState<unknown>(null);
 
-  const clearFieldError = (field: LoginField) => {
-    if (errors[field]) {
-      setErrors((prev) => ({ ...prev, [field]: undefined }));
-    }
+  const updateFieldValidation = (field: LoginField, message: string | null) => {
+    setErrors((prev) => ({ ...prev, [field]: message ?? undefined }));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -174,8 +172,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 placeholder="correo@ejemplo.com"
                 value={email}
                 onChange={(e) => {
-                  setEmail(e.target.value);
-                  clearFieldError('email');
+                  const next = e.target.value;
+                  setEmail(next);
+                  updateFieldValidation('email', BackendValidators.email(next));
                 }}
               />
               <FieldError message={errors.email} />
@@ -195,8 +194,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   placeholder="Ingresa tu contraseña"
                   value={password}
                   onChange={(e) => {
-                    setPassword(e.target.value);
-                    clearFieldError('password');
+                    const next = e.target.value;
+                    setPassword(next);
+                    updateFieldValidation('password', BackendValidators.passwordLogin(next));
                   }}
                 />
                 <button

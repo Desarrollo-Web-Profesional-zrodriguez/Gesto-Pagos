@@ -1,5 +1,7 @@
 package com.proyecto.servicios.exception;
 
+import com.proyecto.servicios.model.gestopago.transaccion.PagoServicioResponse;
+
 import lombok.Getter;
 
 @Getter
@@ -8,6 +10,12 @@ public class ReglaNegocioException extends RuntimeException {
     private final CatalogoCodigoError catalogoError;
     private final Integer codigoPersonalizado;
     private final String codigoGestoPago;
+    private transient PagoServicioResponse comprobante;
+
+    public ReglaNegocioException conComprobante(PagoServicioResponse comprobante) {
+        this.comprobante = comprobante;
+        return this;
+    }
 
     public ReglaNegocioException(String mensaje) {
         super(mensaje);

@@ -111,6 +111,8 @@ public class OnboardingOtpService {
         }
 
         desafiosPorCorreo.remove(correoNorm);
+        // Toda cuenta creada por el usuario desde el onboarding inicia estrictamente en $0.00 MXN
+        request.setSaldoInicial(new java.math.BigDecimal("0.00"));
         ClienteResponse creado = clienteService.registrarCliente(request);
         enviarCorreoBienvenidaNoBloqueante(creado);
         return creado;

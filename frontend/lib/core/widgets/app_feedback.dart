@@ -74,6 +74,124 @@ String friendlyStatusLabel(String? estatus) {
   return labels[norm] ?? norm.replaceAll('_', ' ');
 }
 
+String sintetizarRespuestaProveedor(String? codigoRaw, String? textoRaw) {
+  final cod = (codigoRaw ?? '').trim().isNotEmpty ? codigoRaw!.trim() : '-1';
+  final limpio = (textoRaw ?? '')
+      .replaceAll(RegExp(r'\b(?:\d{1,3}\.){3}\d{1,3}\b'), '[IP_OCULTA]')
+      .trim();
+  final lower = limpio.toLowerCase();
+
+  if (lower.contains('validips') ||
+      lower.contains('validationcompleted') ||
+      lower.contains('codigodispositivo') ||
+      lower.contains('ip origen') ||
+      (lower.contains('isvalid=false') && cod != '02')) {
+    final etiqueta = cod == '-1' ? '-1' : '$cod / -1';
+    return 'Código $etiqueta (GestoPago): Origen de conexión pendiente de registro ante el proveedor.';
+  }
+
+  switch (cod) {
+    case '-1':
+      return 'Código -1 (GestoPago): Operación rechazada por la pasarela del proveedor.';
+    case '02':
+      return 'Código 02 (GestoPago): Referencia o teléfono inválido para el servicio.';
+    case '03':
+      return 'Código 03 (GestoPago): Servicio temporalmente no disponible en el proveedor.';
+    case '04':
+      return 'Código 04 (GestoPago): Importe fuera del rango permitido.';
+    case '05':
+      return 'Código 05 (GestoPago): Sin disponibilidad operativa en el proveedor.';
+    case '06':
+      return 'Código 06 (GestoPago): Esta referencia ya fue pagada anteriormente.';
+    case '09':
+      return 'Código 09 (GestoPago): Convenio no habilitado en el proveedor.';
+    case '55':
+      return lower.contains('referencia')
+          ? 'Código 55 (GestoPago): La referencia ingresada no es válida para este servicio.'
+          : 'Código 55 / -1 (GestoPago): Origen de conexión pendiente de registro ante el proveedor.';
+    default:
+      if (limpio.isEmpty ||
+          limpio.contains('{') ||
+          limpio.contains('[IP_OCULTA]') ||
+          lower.contains('iddistribuidor') ||
+          limpio.length > 140) {
+        return 'Código $cod (GestoPago): Operación rechazada por el proveedor.';
+      }
+      return limpio;
+  }
+}
+
+String resolverLeyendaComprobante(
+  String? legend,
+  String? servicio, {
+  bool exitoso = true,
+}) {
+  if (legend != null && legend.trim().isNotEmpty) {
+    return legend.trim();
+  }
+  final cleanServicio =
+      (servicio != null && servicio.trim().isNotEmpty) ? servicio.trim() : 'tu servicio';
+  if (exitoso) {
+    return 'Gracias por tu pago de $cleanServicio, para cualquier duda o aclaración con tu operación por favor llama al 55 5727 0000 y proporciona el Número de Autorización de tu operación. Conserva tu comprobante de pago.';
+  }
+  return 'Para cualquier duda o aclaración con esta operación de $cleanServicio, por favor llama al 55 5727 0000 y proporciona el Folio UPC de seguimiento. Conserva este comprobante.';
+}
+
+class AclaracionesSoporteCard extends StatelessWidget {
+  const AclaracionesSoporteCard({
+    super.key,
+    this.legend,
+    this.servicio,
+    this.exitoso = true,
+  });
+
+  final String? legend;
+  final String? servicio;
+  final bool exitoso;
+
+  @override
+  Widget build(BuildContext context) {
+    final texto = resolverLeyendaComprobante(
+      legend,
+      servicio,
+      exitoso: exitoso,
+    );
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(10),
+        border: const Border(
+          left: BorderSide(color: Color(0xFF3B82F6), width: 4),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Aclaraciones y Soporte:',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFF1E293B),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            texto,
+            style: const TextStyle(
+              fontSize: 12,
+              height: 1.45,
+              color: Color(0xFF475569),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 Future<void> copyToClipboard(
   BuildContext context,
   String value, {

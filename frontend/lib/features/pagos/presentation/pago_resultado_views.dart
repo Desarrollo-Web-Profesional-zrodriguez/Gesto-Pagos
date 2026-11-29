@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:gestopago_app/app/theme/app_theme.dart';
-import 'package:gestopago_app/core/validation/backend_validators.dart';
 import 'package:gestopago_app/core/widgets/app_feedback.dart';
 import 'package:gestopago_app/features/auth/presentation/session_controller.dart';
 import 'package:gestopago_app/features/pagos/data/pago_repository.dart';
@@ -33,53 +32,28 @@ class _PagoComprobanteScreenState
   bool _resending = false;
 
   Future<void> _reenviarComprobante() async {
-    final emailCtrl = TextEditingController(
-      text: widget.destinatarioDefault ?? '',
-    );
-    final formKey = GlobalKey<FormState>();
-    final confirmed = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Enviar comprobante por correo'),
-        content: Form(
-          key: formKey,
-          child: TextFormField(
-            controller: emailCtrl,
-            keyboardType: TextInputType.emailAddress,
-            decoration: const InputDecoration(
-              labelText: 'Correo destino',
-              hintText: 'cliente@dominio.com',
-            ),
-            validator: (v) => BackendValidators.email(v),
-          ),
+    final session = ref.read(sessionControllerProvider);
+    final destino = (session.cliente?.correoElectronico ??
+            session.loginResponse?.username ??
+            widget.destinatarioDefault ??
+            '')
+        .trim();
+    if (destino.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('No se encontró un correo activo en tu sesión.'),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(minimumSize: const Size(100, 42)),
-            onPressed: () {
-              if (formKey.currentState?.validate() ?? false) {
-                Navigator.of(ctx).pop(emailCtrl.text.trim());
-              }
-            },
-            child: const Text('Enviar'),
-          ),
-        ],
-      ),
-    );
-    emailCtrl.dispose();
-    if (confirmed == null || !mounted) return;
+      );
+      return;
+    }
 
     setState(() => _resending = true);
     try {
       final c = widget.comprobante;
       final res = await ref.read(pagoRepositoryProvider).enviarComprobante(
             ComprobanteEmailDto(
-              destinatarioEmail: confirmed,
+              destinatarioEmail: destino,
               destinatarioNombre: widget.nombreDefault,
               numAutorizacion: c.numAutorizacion,
               idTx: c.idTx,
@@ -94,7 +68,11 @@ class _PagoComprobanteScreenState
               montoPagado: c.montoPagado,
               comision: c.comision,
               pin: c.pin,
-              legend: c.legend,
+              legend: resolverLeyendaComprobante(
+                c.legend,
+                c.servicio,
+                exitoso: true,
+              ),
               fechaProveedor: c.fechaProveedor,
               horaLocal: c.horaLocal,
               logoUrl: c.urlLogo,
@@ -302,21 +280,12 @@ class _PagoComprobanteScreenState
                     ),
                   ),
                 ],
-                if (c.legend != null && c.legend!.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Text(
-                        c.legend!,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: AppColors.mutedText,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+                const SizedBox(height: 12),
+                AclaracionesSoporteCard(
+                  legend: c.legend,
+                  servicio: c.servicio,
+                  exitoso: true,
+                ),
                 const SizedBox(height: 16),
                 OutlinedButton.icon(
                   onPressed: _resending ? null : _reenviarComprobante,
@@ -327,7 +296,7 @@ class _PagoComprobanteScreenState
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.email_outlined),
-                  label: const Text('Enviar o reenviar comprobante por correo'),
+                  label: const Text('Reenviar comprobante por correo'),
                 ),
                 const SizedBox(height: 10),
                 FilledButton(
@@ -654,57 +623,31 @@ class _TransaccionDetalleScreenState
 
   Future<void> _reenviarComprobante() async {
     final session = ref.read(sessionControllerProvider);
-    final emailDefault =
-        session.cliente?.correoElectronico ?? session.loginResponse?.username ?? '';
-    final emailCtrl = TextEditingController(text: emailDefault);
-    final formKey = GlobalKey<FormState>();
-
-    final confirmed = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Enviar comprobante por correo'),
-        content: Form(
-          key: formKey,
-          child: TextFormField(
-            controller: emailCtrl,
-            keyboardType: TextInputType.emailAddress,
-            decoration: const InputDecoration(
-              labelText: 'Correo destino',
-              hintText: 'cliente@dominio.com',
-            ),
-            validator: (v) => BackendValidators.email(v),
-          ),
+    final destino =
+        (session.cliente?.correoElectronico ?? session.loginResponse?.username ?? '')
+            .trim();
+    if (destino.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('No se encontró un correo activo en tu sesión.'),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(minimumSize: const Size(100, 42)),
-            onPressed: () {
-              if (formKey.currentState?.validate() ?? false) {
-                Navigator.of(ctx).pop(emailCtrl.text.trim());
-              }
-            },
-            child: const Text('Enviar'),
-          ),
-        ],
-      ),
-    );
-    emailCtrl.dispose();
-    if (confirmed == null || !mounted) return;
+      );
+      return;
+    }
 
     setState(() => _resending = true);
     try {
       final tx = widget.transaccion;
+      final estatusActual = _estatusVivo?.estatus ?? tx.estatus;
+      final esExitoso = estatusActual == 'EXITOSA';
       final res = await ref.read(pagoRepositoryProvider).enviarComprobante(
             ComprobanteEmailDto(
-              destinatarioEmail: confirmed,
+              destinatarioEmail: destino,
               destinatarioNombre: session.loginResponse?.nombreCliente,
-              numAutorizacion:
-                  _estatusVivo?.numAutorizacion ?? tx.numAutorizacion,
+              numAutorizacion: esExitoso
+                  ? (_estatusVivo?.numAutorizacion ?? tx.numAutorizacion)
+                  : 'NO AUTORIZADO',
               idTx: tx.idTxGestoPago,
               upc: tx.upc,
               numCuenta: tx.numeroCuenta,
@@ -716,10 +659,18 @@ class _TransaccionDetalleScreenState
               referencia: tx.referencia,
               montoPagado: tx.monto,
               comision: tx.comision,
-              legend: tx.legend,
+              legend: resolverLeyendaComprobante(
+                tx.legend,
+                tx.servicio,
+                exitoso: esExitoso,
+              ),
               horaLocal: tx.horaLocal,
               logoUrl: tx.urlLogo,
               tipoFront: tx.referencia.isNotEmpty ? 2 : 1,
+              exitoso: esExitoso,
+              codigoRespuesta:
+                  tx.codigoRespuesta ?? (esExitoso ? '01' : '-1'),
+              motivoRechazo: esExitoso ? null : tx.mensajeRespuesta,
             ),
           );
       if (!mounted) return;
@@ -846,27 +797,24 @@ class _TransaccionDetalleScreenState
                     ),
                   _ReceiptRow(
                     'Detalle',
-                    _estatusVivo?.mensaje ?? tx.mensajeRespuesta ?? 'Operación registrada',
+                    _estatusVivo?.mensaje ??
+                        (estatusActual == 'RECHAZADA'
+                            ? sintetizarRespuestaProveedor(
+                                tx.codigoRespuesta,
+                                tx.mensajeRespuesta,
+                              )
+                            : (tx.mensajeRespuesta ?? 'Operación registrada')),
                   ),
                 ],
               ),
             ),
           ),
-          if (tx.legend != null && tx.legend!.trim().isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Text(
-                  tx.legend!,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: AppColors.mutedText,
-                  ),
-                ),
-              ),
-            ),
-          ],
+          const SizedBox(height: 12),
+          AclaracionesSoporteCard(
+            legend: tx.legend,
+            servicio: tx.servicio,
+            exitoso: isSuccess,
+          ),
           const SizedBox(height: 16),
           OutlinedButton.icon(
             onPressed: _checking ? null : _refrescarEstatus,
@@ -879,7 +827,7 @@ class _TransaccionDetalleScreenState
                 : const Icon(Icons.sync),
             label: const Text('Verificar estatus actual en vivo'),
           ),
-          if (isSuccess) ...[
+          if (isSuccess || estatusActual == 'RECHAZADA') ...[
             const SizedBox(height: 10),
             FilledButton.icon(
               onPressed: _resending ? null : _reenviarComprobante,
@@ -893,7 +841,11 @@ class _TransaccionDetalleScreenState
                       ),
                     )
                   : const Icon(Icons.email_outlined),
-              label: const Text('Enviar comprobante por correo'),
+              label: Text(
+                isSuccess
+                    ? 'Enviar comprobante por correo'
+                    : 'Enviar ticket de pago fallido por correo',
+              ),
             ),
           ],
         ],

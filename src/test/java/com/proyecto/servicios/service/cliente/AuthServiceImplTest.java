@@ -33,9 +33,14 @@ import com.proyecto.servicios.exception.ReglaNegocioException;
 import com.proyecto.servicios.model.cliente.BiometriaFacialRequest;
 import com.proyecto.servicios.model.cliente.LoginRequest;
 import com.proyecto.servicios.model.cliente.LoginResponse;
+import com.proyecto.servicios.model.cliente.TotpActivarRequest;
+import com.proyecto.servicios.model.cliente.TotpConfigResponse;
+import com.proyecto.servicios.model.cliente.TotpDesactivarRequest;
+import com.proyecto.servicios.model.cliente.TotpGenerarRequest;
 import com.proyecto.servicios.repositorys.cliente.SesionLoginRepository;
 import com.proyecto.servicios.repositorys.cliente.UsuarioLoginRepository;
 import com.proyecto.servicios.service.cliente.impl.AuthServiceImpl;
+import com.proyecto.servicios.service.cliente.util.GoogleAuthenticatorUtil;
 import com.proyecto.servicios.service.cliente.util.PasswordEncryptionUtil;
 
 @ExtendWith(MockitoExtension.class)
@@ -551,5 +556,136 @@ class AuthServiceImplTest {
         Map<String, Object> estado = authService.consultarEstadoBiometria("tok-bio-5");
         assertEquals(true, estado.get("biometriaFacialActiva"));
         assertEquals("cliente@banco.com", estado.get("username"));
+    }
+
+    @Test
+    @DisplayName("Google Authenticator TOTP: generar QR, activar con 6 digitos, consultar estado y desactivar")
+    void testFlujoCompletoGoogleAuthenticatorTotp() {
+        LocalDateTime ahora = LocalDateTime.now().minusMinutes(1);
+        Cliente cliente = Cliente.builder().idCliente(10L).correoElectronico("cliente@banco.com").build();
+        UsuarioLogin usuario = UsuarioLogin.builder()
+                .idUsuario(1L)
+                .username("cliente@banco.com")
+                .passwordHash(PASSWORD_HASH)
+                .cliente(cliente)
+                .activo(true)
+                .build();
+        SesionLogin sesion = SesionLogin.builder()
+                .tokenSesion("tok-totp-1")
+                .usuario(usuario)
+                .activa(true)
+                .ultimoAcceso(ahora)
+                .fechaInicio(ahora)
+                .fechaExpiracion(ahora.plusMinutes(5))
+                .build();
+
+        when(sesionLoginRepository.findByTokenSesion("tok-totp-1")).thenReturn(Optional.of(sesion));
+
+        // 1. Estado inicial desactivado
+        TotpConfigResponse estadoInicial = authService.consultarEstadoTotp("tok-totp-1");
+        assertFalse(estadoInicial.getTotpActivo());
+
+        // 2. Generar configuración QR + secreto Base32
+        TotpConfigResponse generado = authService.generarConfiguracionTotp(
+                "tok-totp-1", TotpGenerarRequest.builder().passwordActual(PASSWORD_VALIDO).build());
+        assertNotNull(generado.getSecret());
+        assertNotNull(generado.getSecretFormateado());
+        assertTrue(generado.getOtpauthUri().startsWith("otpauth://totp/"));
+        assertTrue(generado.getQrDataUri().startsWith("data:image/png;base64,"));
+        assertEquals(generado.getSecret(), usuario.getTotpPendingSecret());
+
+        // 3. Activar con código de 6 dígitos real generado por GoogleAuthenticatorUtil
+        String codigoValido = GoogleAuthenticatorUtil.generarCodigoActual(generado.getSecret());
+        TotpConfigResponse activado = authService.activarTotp(
+                "tok-totp-1", TotpActivarRequest.builder().codigoTotp(codigoValido).build());
+        assertTrue(activado.getTotpActivo());
+        assertTrue(usuario.getTotpHabilitado());
+        assertNull(usuario.getTotpPendingSecret());
+        assertNotNull(usuario.getTotpSecret());
+
+        // 4. Consultar estado ya activo
+        TotpConfigResponse estadoActivo = authService.consultarEstadoTotp("tok-totp-1");
+        assertTrue(estadoActivo.getTotpActivo());
+
+        // 5. Desactivar desde el perfil
+        TotpConfigResponse desactivado = authService.desactivarTotp(
+                "tok-totp-1",
+                TotpDesactivarRequest.builder()
+                        .passwordActual(PASSWORD_VALIDO)
+                        .codigoTotp(GoogleAuthenticatorUtil.generarCodigoActual(usuario.getTotpSecret()))
+                        .build());
+        assertFalse(desactivado.getTotpActivo());
+        assertFalse(usuario.getTotpHabilitado());
+        assertNull(usuario.getTotpSecret());
+    }
+
+    @Test
+    @DisplayName("Google Authenticator TOTP: rechaza password incorrecto o codigo invalido")
+    void testGoogleAuthenticatorTotp_ValidacionesError() {
+        LocalDateTime ahora = LocalDateTime.now().minusMinutes(1);
+        UsuarioLogin usuario = UsuarioLogin.builder()
+                .idUsuario(1L)
+                .username("cliente@banco.com")
+                .passwordHash(PASSWORD_HASH)
+                .activo(true)
+                .build();
+        SesionLogin sesion = SesionLogin.builder()
+                .tokenSesion("tok-totp-err")
+                .usuario(usuario)
+                .activa(true)
+                .ultimoAcceso(ahora)
+                .fechaInicio(ahora)
+                .fechaExpiracion(ahora.plusMinutes(5))
+                .build();
+        when(sesionLoginRepository.findByTokenSesion("tok-totp-err")).thenReturn(Optional.of(sesion));
+
+        // Activar sin haber generado secreto pendiente
+        assertThrows(ReglaNegocioException.class, () -> authService.activarTotp(
+                "tok-totp-err", TotpActivarRequest.builder().codigoTotp("123456").build()));
+
+        // Password incorrecta al generar
+        assertThrows(AutenticacionException.class, () -> authService.generarConfiguracionTotp(
+                "tok-totp-err", TotpGenerarRequest.builder().passwordActual("Incorrecta*99").build()));
+
+        // Código incorrecto al activar
+        usuario.setTotpPendingSecret("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP");
+        String actual = GoogleAuthenticatorUtil.generarCodigoActual(usuario.getTotpPendingSecret());
+        String erroneo = "000000".equals(actual) ? "999999" : "000000";
+        assertThrows(AutenticacionException.class, () -> authService.activarTotp(
+                "tok-totp-err", TotpActivarRequest.builder().codigoTotp(erroneo).build()));
+    }
+
+    @Test
+    @DisplayName("login: cuando administrador cambio correo del cliente, sincroniza username y devuelve correo vigente")
+    void testLogin_CorreoCambiadoPorAdmin_SincronizaUsernameYRetornaNuevoCorreo() {
+        Cliente clienteConNuevoCorreo = Cliente.builder()
+                .idCliente(9L)
+                .nombre("Zahir")
+                .apellidoPaterno("Rodriguez")
+                .correoElectronico("nuevo.correo@gmail.com")
+                .curp("ROZA950101HDFRRL01")
+                .build();
+        UsuarioLogin usuarioConUsernameViejo = UsuarioLogin.builder()
+                .idUsuario(9L)
+                .username("viejo.correo@gmail.com")
+                .passwordHash(PASSWORD_HASH)
+                .cliente(clienteConNuevoCorreo)
+                .activo(true)
+                .build();
+
+        when(usuarioLoginRepository.findByUsername("nuevo.correo@gmail.com")).thenReturn(Optional.empty());
+        when(usuarioLoginRepository.findByUsernameIgnoreCase("nuevo.correo@gmail.com")).thenReturn(Optional.empty());
+        when(usuarioLoginRepository.findByClienteCorreoElectronicoIgnoreCase("nuevo.correo@gmail.com"))
+                .thenReturn(Optional.of(usuarioConUsernameViejo));
+        when(sesionLoginRepository.findByUsuarioIdUsuarioAndActivaTrue(9L)).thenReturn(List.of());
+
+        LoginRequest req = new LoginRequest();
+        req.setUsername("nuevo.correo@gmail.com");
+        req.setPassword(PASSWORD_VALIDO);
+
+        LoginResponse resp = authService.login(req);
+        assertEquals("nuevo.correo@gmail.com", resp.getUsername());
+        assertEquals("nuevo.correo@gmail.com", usuarioConUsernameViejo.getUsername());
+        verify(usuarioLoginRepository).save(usuarioConUsernameViejo);
     }
 }

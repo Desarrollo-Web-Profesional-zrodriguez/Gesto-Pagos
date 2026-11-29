@@ -54,8 +54,7 @@ import com.proyecto.servicios.service.PagoLedgerService.Reserva;
 import com.proyecto.servicios.service.PagoLedgerService.SaldosFinales;
 import com.proyecto.servicios.service.PagoServicioService;
 import com.proyecto.servicios.service.ProductoService;
-import com.proyecto.servicios.service.cliente.util.BiometriaFacialUtil;
-import com.proyecto.servicios.service.cliente.util.PasswordEncryptionUtil;
+import com.proyecto.servicios.service.cliente.util.GoogleAuthenticatorUtil;
 import com.proyecto.servicios.util.AesEncryption;
 import com.proyecto.servicios.util.DatosSensibles;
 import com.proyecto.servicios.util.LogoServicioResolver;
@@ -350,7 +349,10 @@ public class PagoServicioServiceImpl implements PagoServicioService {
                     montoPago, telefono, referencia, reserva, respuesta);
             case RECHAZADO -> {
                 ledger.liberarRetencion(numCuenta, upc, respuesta);
-                throw excepcionPorRechazo(respuesta);
+                PagoServicioResponse ticketFallido = construirYEnviarTicketRechazo(
+                        request, cliente, productoCatalogo, numCuenta, upc, horaLocal,
+                        montoPago, telefono, referencia, reserva, respuesta);
+                throw excepcionPorRechazo(respuesta).conComprobante(ticketFallido);
             }
             case INDETERMINADO -> {
                 ledger.marcarPendiente(upc, respuesta);
@@ -382,9 +384,7 @@ public class PagoServicioServiceImpl implements PagoServicioService {
         BigDecimal comisionProveedor = parsearDecimalSeguro(xml.getComision());
         String idTx = extraerIdTxXml(xml);
         String pin = (xml.getMensaje() != null) ? xml.getMensaje().getPin() : null;
-        String legend = (xml.getMensaje() != null && xml.getMensaje().getLegend() != null)
-                ? xml.getMensaje().getLegend().trim()
-                : productoCatalogo.getLegend();
+        String legend = resolverLeyendaComprobante(xml, productoCatalogo, true);
         String textoProveedor = respuesta.texto() != null ? respuesta.texto() : "Sin mensaje del proveedor";
 
         log.info("[PagoServicio]: Pago exitoso cuenta={}, UPC={}, ID_TX={}, NUM_AUTORIZACION={}",
@@ -434,6 +434,7 @@ public class PagoServicioServiceImpl implements PagoServicioService {
         String messageId = emailResult != null ? emailResult.getMessageId() : null;
 
         return PagoServicioResponse.builder()
+                .exitoso(true)
                 .codigo("01")
                 .mensaje("Pago Exitoso")
                 .detalleProveedor(textoProveedor)
@@ -456,6 +457,103 @@ public class PagoServicioServiceImpl implements PagoServicioService {
                 .legend(legend != null && !legend.trim().isEmpty() ? legend.trim() : null)
                 .horaLocal(horaLocal)
                 .fechaProveedor(xml.getFecha())
+                .urlLogo(urlLogo)
+                .emailEnviado(emailEnviado)
+                .emailMessageId(messageId)
+                .build();
+    }
+
+    private PagoServicioResponse construirYEnviarTicketRechazo(
+            PagoServicioRequest request,
+            Cliente cliente,
+            ProductItemDto productoCatalogo,
+            String numCuenta,
+            String upc,
+            String horaLocal,
+            BigDecimal montoPago,
+            String telefono,
+            String referencia,
+            Reserva reserva,
+            RespuestaSendTx respuesta) {
+
+        SendTxXmlResponse xml = respuesta.parsed();
+        String codigoRechazo = (respuesta.codigo() != null && !respuesta.codigo().isBlank())
+                ? respuesta.codigo().trim()
+                : "-1";
+        String detalleRespuesta = DatosSensibles.sintetizarRespuestaProveedor(codigoRechazo, respuesta.texto());
+
+        String idTx = xml != null ? extraerIdTxXml(xml) : null;
+        String fechaProveedor = xml != null ? xml.getFecha() : null;
+        String legend = resolverLeyendaComprobante(xml, productoCatalogo, false);
+
+        String urlLogo = productoCatalogo.getUrlLogo();
+        if (urlLogo == null || urlLogo.trim().isEmpty()) {
+            urlLogo = logoServicioResolver.resolverUrlLogo(
+                    productoCatalogo.getServicio(),
+                    productoCatalogo.getProducto(),
+                    request.getIdServicio(),
+                    request.getIdProducto());
+        }
+
+        String emailDestino = resolverEmailDestino(request.getCorreoElectronico(), cliente.getCorreoElectronico());
+        String nombreCliente = ((cliente.getNombre() != null ? cliente.getNombre() : "") + " "
+                + (cliente.getApellidoPaterno() != null ? cliente.getApellidoPaterno() : "")).trim();
+
+        ComprobantePagoEmailDto emailDto = ComprobantePagoEmailDto.builder()
+                .destinatarioEmail(emailDestino)
+                .destinatarioNombre(!nombreCliente.isEmpty() ? nombreCliente : "Estimado Cliente")
+                .numAutorizacion("NO AUTORIZADO")
+                .idTx(idTx)
+                .upc(upc)
+                .numCuenta(numCuenta)
+                .idServicio(request.getIdServicio())
+                .servicio(productoCatalogo.getServicio())
+                .idProducto(request.getIdProducto())
+                .producto(productoCatalogo.getProducto())
+                .telefono(telefono)
+                .referencia(referencia)
+                .montoPagado(montoPago)
+                .legend(legend)
+                .fechaProveedor(fechaProveedor)
+                .horaLocal(horaLocal)
+                .logoUrl(urlLogo)
+                .tipoFront(productoCatalogo.getTipoFront())
+                .exitoso(false)
+                .codigoRespuesta(codigoRechazo)
+                .motivoRechazo(detalleRespuesta)
+                .saldoDisponibleActual(reserva.saldoAnterior())
+                .build();
+
+        ComprobanteEmailResult emailResult = null;
+        try {
+            emailResult = comprobanteEmailService.enviarComprobantePago(emailDto);
+        } catch (Exception e) {
+            log.error("[PagoServicio]: Error no bloqueante al enviar ticket de rechazo ({})", e.getClass().getSimpleName());
+        }
+        boolean emailEnviado = emailResult != null && emailResult.isEnviado();
+        String messageId = emailResult != null ? emailResult.getMessageId() : null;
+
+        return PagoServicioResponse.builder()
+                .exitoso(false)
+                .codigo(codigoRechazo)
+                .mensaje("Ticket de Pago Fallido (Código " + codigoRechazo + ")")
+                .detalleProveedor(detalleRespuesta)
+                .idTx(idTx)
+                .numAutorizacion("NO AUTORIZADO")
+                .upc(upc)
+                .numCuenta(numCuenta)
+                .idServicio(request.getIdServicio())
+                .servicio(productoCatalogo.getServicio())
+                .idProducto(request.getIdProducto())
+                .producto(productoCatalogo.getProducto())
+                .telefono(telefono)
+                .referencia(referencia)
+                .montoPagado(montoPago)
+                .saldoAnterior(reserva.saldoAnterior())
+                .saldoDisponibleActual(reserva.saldoAnterior())
+                .legend(legend)
+                .horaLocal(horaLocal)
+                .fechaProveedor(fechaProveedor)
                 .urlLogo(urlLogo)
                 .emailEnviado(emailEnviado)
                 .emailMessageId(messageId)
@@ -508,10 +606,21 @@ public class PagoServicioServiceImpl implements PagoServicioService {
                         ? prod.getUrlLogo()
                         : logoServicioResolver.resolverUrlLogo(prod.getServicio(), prod.getProducto(), tx.getIdServicio(), tx.getIdProducto());
                 tx.setUrlLogo(logo);
+                if (tx.getLegend() == null || tx.getLegend().trim().isEmpty()) {
+                    tx.setLegend(resolverLeyendaComprobante(null, prod, EstatusTransaccion.EXITOSA.name().equalsIgnoreCase(tx.getEstatus())));
+                }
             } else {
                 tx.setServicio("Servicio #" + tx.getIdServicio());
                 tx.setProducto("Producto #" + tx.getIdProducto());
                 tx.setUrlLogo(logoServicioResolver.resolverUrlLogo(null, null, tx.getIdServicio(), tx.getIdProducto()));
+                if (tx.getLegend() == null || tx.getLegend().trim().isEmpty()) {
+                    tx.setLegend(construirLeyendaPorDefecto(tx.getServicio(), EstatusTransaccion.EXITOSA.name().equalsIgnoreCase(tx.getEstatus())));
+                }
+            }
+            if (EstatusTransaccion.RECHAZADA.name().equalsIgnoreCase(tx.getEstatus())
+                    && tx.getMensajeRespuesta() != null) {
+                tx.setMensajeRespuesta(DatosSensibles.sintetizarRespuestaProveedor(
+                        tx.getCodigoRespuesta(), tx.getMensajeRespuesta()));
             }
         }
         return historial;
@@ -655,15 +764,13 @@ public class PagoServicioServiceImpl implements PagoServicioService {
     }
 
     /**
-     * Valida el segundo factor de autenticación (2FA) usando el módulo de Login:
-     * 1) Vector de biometría facial MediaPipe (BiometriaFacialUtil)
-     * 2) Token de sesión activa vigente del mismo usuario (SesionLogin)
-     * 3) Contraseña cifrada BCrypt del usuario (PasswordEncryptionUtil)
+     * Valida el segundo factor de autenticación (2FA) exclusivamente mediante Google Authenticator
+     * (TOTP RFC 6238) configurado por el titular en su perfil.
      */
     private void validarAutenticacion2FA(Cliente cliente, String valor2fa) {
         if (valor2fa == null || valor2fa.trim().isEmpty()) {
             throw new AutenticacionException(CatalogoCodigoError.AUTENTICACION_2FA_FALLIDA,
-                    "El factor de autenticacion (2FA) es obligatorio");
+                    "Ingresa el codigo de 6 digitos de Google Authenticator para autorizar el pago");
         }
 
         UsuarioLogin usuario = usuarioLoginRepository.findByClienteIdCliente(cliente.getIdCliente())
@@ -675,43 +782,53 @@ public class PagoServicioServiceImpl implements PagoServicioService {
                     "El usuario de acceso del cliente se encuentra inactivo");
         }
 
-        String limpio = valor2fa.trim();
-
-        // Opción 1 (Camino principal solicitado): Biometría Facial MediaPipe
-        if (usuario.getBiometricoFacialEmbedding() != null && !usuario.getBiometricoFacialEmbedding().trim().isEmpty()
-                && BiometriaFacialUtil.coincideEmbedding(usuario.getBiometricoFacialEmbedding(), limpio)) {
-            log.info("[PagoServicio 2FA]: Validacion exitosa mediante Biometria Facial para clienteId={}", cliente.getIdCliente());
-            return;
+        if (!Boolean.TRUE.equals(usuario.getTotpHabilitado())
+                || usuario.getTotpSecret() == null
+                || usuario.getTotpSecret().trim().isEmpty()) {
+            throw new AutenticacionException(CatalogoCodigoError.AUTENTICACION_2FA_FALLIDA,
+                    "Debes configurar y activar Google Authenticator dentro de Mi Perfil para poder comprar o pagar servicios");
         }
 
-        // Opción 2: Token de sesión activa del cliente (proveniente de /auth/login)
-        String tokenCandidate = limpio.replaceAll("(?i)^bearer\\s*", "").trim();
+        String codigoLimpio = valor2fa.replaceAll("\\s+", "");
+        if (!GoogleAuthenticatorUtil.verificarCodigo(usuario.getTotpSecret(), codigoLimpio)) {
+            throw new AutenticacionException(CatalogoCodigoError.AUTENTICACION_2FA_FALLIDA,
+                    "Codigo de Google Authenticator invalido o expirado. Ingresa los 6 digitos vigentes de tu aplicacion");
+        }
+
         List<SesionLogin> sesionesActivas = sesionLoginRepository.findByUsuarioIdUsuarioAndActivaTrue(usuario.getIdUsuario());
+        LocalDateTime ahora = LocalDateTime.now();
         for (SesionLogin sesion : sesionesActivas) {
-            if (sesion.getTokenSesion().equals(tokenCandidate)) {
-                if (sesion.haExpiradoPorInactividad(MINUTOS_INACTIVIDAD_SESION)) {
-                    sesion.setActiva(false);
-                    sesionLoginRepository.save(sesion);
-                    throw new AutenticacionException(CatalogoCodigoError.SESION_EXPIRADA,
-                            "El token de sesion proporcionado como 2FA ha expirado por inactividad (5 minutos)");
-                }
-                LocalDateTime ahora = LocalDateTime.now();
+            if (!sesion.haExpiradoPorInactividad(MINUTOS_INACTIVIDAD_SESION)) {
                 sesion.setUltimoAcceso(ahora);
                 sesion.setFechaExpiracion(ahora.plusMinutes(MINUTOS_INACTIVIDAD_SESION));
                 sesionLoginRepository.save(sesion);
-                log.info("[PagoServicio 2FA]: Validacion exitosa mediante sesion activa para clienteId={}", cliente.getIdCliente());
-                return;
             }
         }
+        log.info("[PagoServicio 2FA]: Validacion exitosa mediante Google Authenticator (TOTP) para clienteId={}", cliente.getIdCliente());
+    }
 
-        // Opción 3: Contraseña registrada del cliente
-        if (usuario.getPasswordHash() != null && PasswordEncryptionUtil.verificarPassword(limpio, usuario.getPasswordHash())) {
-            log.info("[PagoServicio 2FA]: Validacion exitosa mediante credencial de usuario para clienteId={}", cliente.getIdCliente());
-            return;
+    private String resolverLeyendaComprobante(SendTxXmlResponse xml, ProductItemDto productoCatalogo, boolean exitoso) {
+        if (xml != null && xml.getMensaje() != null && xml.getMensaje().getLegend() != null
+                && !xml.getMensaje().getLegend().trim().isEmpty()) {
+            return xml.getMensaje().getLegend().trim();
         }
+        if (productoCatalogo != null && productoCatalogo.getLegend() != null
+                && !productoCatalogo.getLegend().trim().isEmpty()) {
+            return productoCatalogo.getLegend().trim();
+        }
+        String servicio = (productoCatalogo != null && productoCatalogo.getServicio() != null && !productoCatalogo.getServicio().isBlank())
+                ? productoCatalogo.getServicio().trim()
+                : "tu servicio";
+        return construirLeyendaPorDefecto(servicio, exitoso);
+    }
 
-        throw new AutenticacionException(CatalogoCodigoError.AUTENTICACION_2FA_FALLIDA,
-                "Validacion 2FA fallida: el vector biometrico facial, token de sesion o credencial no coincide con el titular de la cuenta");
+    private String construirLeyendaPorDefecto(String servicio, boolean exitoso) {
+        if (exitoso) {
+            return "Gracias por tu pago de " + servicio
+                    + ", para cualquier duda o aclaracion con tu operacion por favor llama al 55 5727 0000 y proporciona el Numero de Autorizacion de tu operacion. Conserva tu comprobante de pago.";
+        }
+        return "Para cualquier duda o aclaracion con esta operacion de " + servicio
+                + ", por favor llama al 55 5727 0000 y proporciona el Folio UPC de seguimiento. Conserva este comprobante.";
     }
 
     private String extraerIdTxXml(SendTxXmlResponse xml) {
@@ -725,11 +842,11 @@ public class PagoServicioServiceImpl implements PagoServicioService {
     }
 
     private String resolverEmailDestino(String correoRequest, String correoCliente) {
+        if (correoCliente != null && !correoCliente.trim().isEmpty()) {
+            return correoCliente.trim();
+        }
         if (correoRequest != null && !correoRequest.trim().isEmpty()) {
             return correoRequest.trim();
-        }
-        if (correoCliente != null) {
-            return correoCliente.trim();
         }
         return null;
     }

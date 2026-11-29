@@ -465,24 +465,24 @@ void main() {
     });
 
     testWidgets(
-        'PagoScreen muestra opcion Rostro y autoriza 2FA con reconocimiento facial',
+        'PagoScreen exige Google Authenticator 6 digitos como unico 2FA y toma correo de sesion',
         (WidgetTester tester) async {
       String? pago2faSent;
-      final fakeFace =
-          _FakeFaceEmbeddingProvider('[0.621,0.334,-0.709,0.012]');
+      String? correoSent;
 
       final dio =
           Dio(BaseOptions(baseUrl: 'https://gesto-pagos-api.onrender.com'));
       dio.httpClientAdapter = _MockAdapter((options) async {
         if (options.path == '/auth/login') {
           return _json(200, {
-            'tokenSesion': 'tok-face-pay',
+            'tokenSesion': 'tok-totp-pay',
             'activa': true,
             'tipoToken': 'Bearer',
             'minutosInactividadMaximos': 5,
             'username': 'ana@correo.com',
             'nombreCliente': 'Ana Lopez',
             'biometriaFacialActiva': true,
+            'totpActivo': true,
           });
         } else if (options.path == '/pagos/validar-referencia') {
           return _json(200, {
@@ -501,6 +501,7 @@ void main() {
               ? jsonDecode(options.data as String) as Map<String, dynamic>
               : options.data as Map<String, dynamic>;
           pago2faSent = body['2fa']?.toString();
+          correoSent = body['correoElectronico']?.toString();
           return _json(200, {
             'codigo': '01',
             'mensaje': 'Pago aplicado',
@@ -529,7 +530,6 @@ void main() {
         overrides: [
           dioProvider.overrideWithValue(dio),
           tokenStorageProvider.overrideWithValue(InMemoryTokenStorage()),
-          faceEmbeddingProvider.overrideWithValue(fakeFace),
         ],
       );
       addTearDown(container.dispose);
@@ -561,6 +561,7 @@ void main() {
               ingresoMensual: 25000.0,
               activo: true,
               biometriaFacialActiva: true,
+              totpActivo: true,
               cuentas: [
                 CuentaDto(
                   idCuenta: 1,
@@ -613,9 +614,17 @@ void main() {
       await tester.tap(find.text('Validar y continuar'));
       await tester.pumpAndSettle();
 
-      // Seleccionar segmento 'Rostro'
-      expect(find.text('Rostro'), findsOneWidget);
-      await tester.tap(find.text('Rostro'));
+      expect(find.text('GOOGLE AUTHENTICATOR (2FA)'), findsOneWidget);
+      expect(find.text('Rostro'), findsNothing);
+      expect(find.text('Sesión'), findsNothing);
+
+      await tester.enterText(
+        find.widgetWithText(
+          TextField,
+          'Código de 6 dígitos (Google Authenticator)',
+        ),
+        '482910',
+      );
       await tester.pumpAndSettle();
 
       await tester.ensureVisible(find.byType(CheckboxListTile));
@@ -626,8 +635,10 @@ void main() {
       await tester.tap(find.text('Confirmar y pagar'));
       await tester.pumpAndSettle();
 
-      expect(pago2faSent, '[0.621,0.334,-0.709,0.012]');
+      expect(pago2faSent, '482910');
+      expect(correoSent, 'ana@correo.com');
       expect(find.text('¡Pago Aplicado Exitosamente!'), findsOneWidget);
+      expect(find.text('Aclaraciones y Soporte:'), findsOneWidget);
 
       final logoutFut =
           container.read(sessionControllerProvider.notifier).logout();

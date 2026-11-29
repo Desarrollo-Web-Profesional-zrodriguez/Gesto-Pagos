@@ -139,6 +139,7 @@ class ClienteDto {
     required this.ingresoMensual,
     required this.activo,
     this.biometriaFacialActiva = false,
+    this.totpActivo = false,
     this.fechaCreacion,
     this.fechaModificacion,
     this.domicilios = const [],
@@ -166,6 +167,7 @@ class ClienteDto {
   final double ingresoMensual;
   final bool activo;
   final bool biometriaFacialActiva;
+  final bool totpActivo;
   final String? fechaCreacion;
   final String? fechaModificacion;
   final List<DomicilioDto> domicilios;
@@ -174,7 +176,11 @@ class ClienteDto {
   CuentaDto? get cuentaPrincipal =>
       cuentas.isNotEmpty ? cuentas.first : null;
 
-  ClienteDto copyWith({bool? biometriaFacialActiva}) => ClienteDto(
+  ClienteDto copyWith({
+    bool? biometriaFacialActiva,
+    bool? totpActivo,
+  }) =>
+      ClienteDto(
         nombre: nombre,
         segundoNombre: segundoNombre,
         apellidoPaterno: apellidoPaterno,
@@ -197,6 +203,7 @@ class ClienteDto {
         activo: activo,
         biometriaFacialActiva:
             biometriaFacialActiva ?? this.biometriaFacialActiva,
+        totpActivo: totpActivo ?? this.totpActivo,
         fechaCreacion: fechaCreacion,
         fechaModificacion: fechaModificacion,
         domicilios: domicilios,
@@ -225,6 +232,7 @@ class ClienteDto {
         ingresoMensual: (json['ingresoMensual'] as num?)?.toDouble() ?? 0.0,
         activo: json['activo'] == true,
         biometriaFacialActiva: json['biometriaFacialActiva'] == true,
+        totpActivo: json['totpActivo'] == true,
         fechaCreacion: json['fechaCreacion']?.toString(),
         fechaModificacion: json['fechaModificacion']?.toString(),
         domicilios: (json['domicilios'] as List<dynamic>? ?? const [])

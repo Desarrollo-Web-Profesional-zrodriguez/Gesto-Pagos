@@ -52,6 +52,8 @@ export interface ClienteDto {
   empresa: string;
   ingresoMensual?: number;
   activo?: boolean;
+  biometriaFacialActiva?: boolean;
+  totpActivo?: boolean;
   fechaCreacion?: string;
   fechaModificacion?: string;
   domicilios?: DomicilioDto[];

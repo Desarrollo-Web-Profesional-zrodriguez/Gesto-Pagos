@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Banknote,
   Briefcase,
   Calendar,
   Eye,
@@ -8,6 +9,7 @@ import {
   Globe,
   Info,
   Loader2,
+  Lock,
   MapPin,
   Phone,
   RefreshCw,
@@ -23,18 +25,25 @@ import {
   FieldError,
   ValidationSummary,
 } from '../../../core/components/UiPrimitives';
+import {
+  buildMoneyCatalogOptions,
+  buildOcupacionCatalogOptions,
+  INGRESO_MENSUAL_PRESETS,
+} from '../../../core/constants/moneyCatalogs';
 import { StrictDecimal } from '../../../core/network/strictDecimal';
 import {
   BackendValidators,
   collectValidationErrors,
   FieldErrors,
 } from '../../../core/validation/backendValidators';
+import { codigoPostalRepository } from '../../catalogos_sistema/data/codigoPostalRepository';
 import {
   NacionalidadDto,
   nacionalidadRepository,
 } from '../../catalogos_sistema/data/nacionalidadRepository';
 import { ClienteDto } from '../data/clienteModels';
 import { clienteRepository } from '../data/clienteRepository';
+import { GoogleAuthenticatorSection } from './GoogleAuthenticatorSection';
 
 interface ClienteEditModalProps {
   open: boolean;
@@ -105,14 +114,15 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
   const [numeroExterior, setNumeroExterior] = useState('');
   const [numeroInterior, setNumeroInterior] = useState('');
   const [colonia, setColonia] = useState('');
+  const [coloniasCp, setColoniasCp] = useState<string[]>([]);
+  const [loadingCp, setLoadingCp] = useState(false);
   const [municipio, setMunicipio] = useState('');
   const [estado, setEstado] = useState('');
   const [codigoPostal, setCodigoPostal] = useState('');
-  const [pais, setPais] = useState('Mexico');
+  const [pais, setPais] = useState('México');
   const [ocupacion, setOcupacion] = useState('');
   const [empresa, setEmpresa] = useState('');
-  const [ingresoMensual, setIngresoMensual] = useState('');
-  const [saldoInicial, setSaldoInicial] = useState('0.00');
+  const [ingresoMensual, setIngresoMensual] = useState('25000.00');
   const [password, setPassword] = useState('');
 
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -121,11 +131,9 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
   const [apiError, setApiError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
 
-  const clearField = (key: string) => {
-    if (errors[key]) {
-      setErrors((prev) => ({ ...prev, [key]: undefined }));
-    }
-    if (summaryMsg) {
+  const setFieldValidation = (key: string, message: string | null) => {
+    setErrors((prev) => ({ ...prev, [key]: message ?? undefined }));
+    if (!message && summaryMsg) {
       setSummaryMsg(null);
     }
   };
@@ -146,21 +154,22 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
     setTelefonoMovil(cliente.telefonoMovil || '');
     setTelefonoAlternativo(cliente.telefonoAlternativo || '');
     const dom = cliente.domicilios?.[0];
+    const cpInicial = (dom?.codigoPostal || '').trim();
+    const coloniaInicial = (dom?.colonia || '').trim();
     setCalle(dom?.calle || '');
     setNumeroExterior(dom?.numeroExterior || '');
     setNumeroInterior(dom?.numeroInterior || '');
-    setColonia(dom?.colonia || '');
+    setColonia(coloniaInicial);
+    setColoniasCp([]);
     setMunicipio(dom?.municipio || '');
     setEstado(dom?.estado || '');
-    setCodigoPostal(dom?.codigoPostal || '');
-    setPais(dom?.pais || 'Mexico');
+    setCodigoPostal(cpInicial);
+    setPais(dom?.pais || 'México');
     setOcupacion(cliente.ocupacion || '');
     setEmpresa(cliente.empresa || '');
     setIngresoMensual(
       StrictDecimal.fromNumber(cliente.ingresoMensual ?? 10000).toStrictLiteral()
     );
-    const disp = cliente.cuentas?.[0]?.saldo?.saldoDisponible ?? 0;
-    setSaldoInicial(StrictDecimal.fromNumber(disp).toStrictLiteral());
     setPassword('');
     setShowPassword(false);
     setMode('patch');
@@ -169,12 +178,45 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
     setSummaryCount(0);
     setApiError(null);
 
+    let active = true;
     nacionalidadRepository
       .listarTodas()
-      .then(setNacionalidades)
+      .then((list) => {
+        if (active) setNacionalidades(list);
+      })
       .catch(() => {
         // Non-blocking in modal
       });
+
+    if (/^\d{5}$/.test(cpInicial)) {
+      setLoadingCp(true);
+      codigoPostalRepository
+        .consultarPorCp(cpInicial)
+        .then((info) => {
+          if (!active) return;
+          setColoniasCp(info.colonias);
+          if (!dom?.estado && info.estado) setEstado(info.estado);
+          if (!dom?.municipio && info.municipio) setMunicipio(info.municipio);
+          if (coloniaInicial && !info.colonias.includes(coloniaInicial)) {
+            const matchInsensitive = info.colonias.find(
+              (c) => c.toLowerCase() === coloniaInicial.toLowerCase()
+            );
+            if (matchInsensitive) {
+              setColonia(matchInsensitive);
+            }
+          }
+        })
+        .catch(() => {
+          // Conserva la colonia registrada del cliente si no hay red
+        })
+        .finally(() => {
+          if (active) setLoadingCp(false);
+        });
+    }
+
+    return () => {
+      active = false;
+    };
   }, [open, cliente]);
 
   const nacionalidadOptions = useMemo<SelectOption[]>(() => {
@@ -190,6 +232,38 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
     return [keepOption, ...items];
   }, [nacionalidades, cliente?.nacionalidad]);
 
+  const coloniaOptions = useMemo<SelectOption[]>(() => {
+    if (coloniasCp.length > 0) {
+      const list: SelectOption[] = coloniasCp.map((c) => ({
+        value: c,
+        label: c,
+        badge: codigoPostal ? `C.P. ${codigoPostal}` : undefined,
+      }));
+      if (colonia && !coloniasCp.includes(colonia)) {
+        list.unshift({
+          value: colonia,
+          label: colonia,
+          badge: 'Actual',
+        });
+      }
+      return list;
+    }
+    if (colonia) {
+      return [{ value: colonia, label: colonia, badge: 'Actual' }];
+    }
+    return [];
+  }, [coloniasCp, codigoPostal, colonia]);
+
+  const ocupacionOptions = useMemo<SelectOption[]>(
+    () => buildOcupacionCatalogOptions(ocupacion),
+    [ocupacion]
+  );
+
+  const ingresoOptions = useMemo<SelectOption[]>(
+    () => buildMoneyCatalogOptions(INGRESO_MENSUAL_PRESETS, ingresoMensual),
+    [ingresoMensual]
+  );
+
   if (!cliente) return null;
 
   const identificador = cliente.curp || cliente.correoElectronico || cliente.rfc;
@@ -200,15 +274,24 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
     setApiError(null);
 
     const checks: Record<string, string | null> = {
-      nombre: BackendValidators.soloLetrasRequerido(nombre, 'El nombre'),
-      segundoNombre: BackendValidators.soloLetrasOpcional(segundoNombre, 'El segundo nombre'),
+      nombre: BackendValidators.soloLetrasRequerido(nombre, 'El nombre', 3, 50),
+      segundoNombre: BackendValidators.soloLetrasOpcional(
+        segundoNombre,
+        'El segundo nombre',
+        3,
+        120
+      ),
       apellidoPaterno: BackendValidators.soloLetrasRequerido(
         apellidoPaterno,
-        'El apellido paterno'
+        'El apellido paterno',
+        3,
+        50
       ),
       apellidoMaterno: BackendValidators.soloLetrasRequerido(
         apellidoMaterno,
-        'El apellido materno'
+        'El apellido materno',
+        3,
+        50
       ),
       fechaNacimiento: BackendValidators.fechaNacimientoMayorEdad(fechaNacimiento),
       correoElectronico: BackendValidators.email(correoElectronico),
@@ -229,16 +312,15 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
         false
       ),
       colonia: BackendValidators.calleOColonia(colonia, 'La colonia', 100),
-      municipio: BackendValidators.soloLetrasRequerido(municipio, 'El municipio', 2, 100),
-      estado: BackendValidators.soloLetrasRequerido(estado, 'El estado', 2, 100),
+      municipio: BackendValidators.ubicacionGeografica(municipio, 'El municipio', 3, 100),
+      estado: BackendValidators.ubicacionGeografica(estado, 'El estado', 3, 100),
       codigoPostal: BackendValidators.codigoPostal(codigoPostal),
-      pais: BackendValidators.soloLetrasRequerido(pais, 'El país', 2, 50),
+      pais: BackendValidators.ubicacionGeografica(pais, 'El país', 3, 50),
     };
 
     if (effectiveMode === 'put') {
       checks.curp = BackendValidators.curp(curp);
       checks.rfc = BackendValidators.rfc(rfc);
-      checks.saldoInicial = BackendValidators.montoDecimal(saldoInicial, 'El saldo inicial', 0);
       checks.password = BackendValidators.passwordSegura(password);
     }
 
@@ -316,7 +398,7 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
           ocupacion,
           empresa,
           ingresoMensual: StrictDecimal.parse(ingresoMensual),
-          saldoInicial: StrictDecimal.parse(saldoInicial),
+          saldoInicial: StrictDecimal.parse('0.00'),
           password,
         });
       }
@@ -403,8 +485,8 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
               )}
               <p>
                 {effectiveMode === 'patch'
-                  ? 'Modifica datos personales, contacto, actividad laboral y domicilio conservando CURP, RFC y contraseña actuales.'
-                  : 'Actualiza el expediente integral incluyendo validación fiscal (CURP/RFC), saldo de referencia y nueva contraseña.'}
+                  ? 'Modifica tus datos con validación en vivo. El código postal y estado permanecen protegidos; selecciona tu colonia dentro del C.P. registrado.'
+                  : 'Actualiza el expediente integral incluyendo validación fiscal (CURP/RFC) y nueva contraseña.'}
               </p>
             </div>
           </div>
@@ -441,6 +523,8 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
           onDismiss={() => setSummaryMsg(null)}
         />
 
+        {!allowFullReplace && <GoogleAuthenticatorSection compact />}
+
         {/* Section 1: Personal Info */}
         <section className="rounded-2xl border border-slate-200/80 bg-slate-50/40 p-4">
           <div className="mb-3.5 flex items-center gap-2 border-b border-slate-200/70 pb-2.5">
@@ -452,56 +536,75 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
           <div className="grid gap-3.5 sm:grid-cols-2">
             <div>
               <label className="input-label">
-                Nombre <span className="text-rose-500">*</span>
+                Nombre (mín. 3 caracteres) <span className="text-rose-500">*</span>
               </label>
               <input
                 className={`input-field ${errors.nombre ? 'input-field-error' : ''}`}
                 value={nombre}
                 onChange={(e) => {
-                  setNombre(e.target.value);
-                  clearField('nombre');
+                  const next = e.target.value;
+                  setNombre(next);
+                  setFieldValidation(
+                    'nombre',
+                    BackendValidators.soloLetrasRequerido(next, 'El nombre', 3, 50)
+                  );
                 }}
               />
               <FieldError message={errors.nombre} />
             </div>
             <div>
               <label className="input-label">
-                Segundo nombre <span className="font-normal text-slate-400">(opcional)</span>
+                Segundo(s) nombre(s){' '}
+                <span className="font-normal text-slate-400">(opcional)</span>
               </label>
               <input
                 className={`input-field ${errors.segundoNombre ? 'input-field-error' : ''}`}
+                maxLength={120}
                 value={segundoNombre}
+                placeholder="Ej. Carlos Alberto"
                 onChange={(e) => {
-                  setSegundoNombre(e.target.value);
-                  clearField('segundoNombre');
+                  const next = e.target.value;
+                  setSegundoNombre(next);
+                  setFieldValidation(
+                    'segundoNombre',
+                    BackendValidators.soloLetrasOpcional(next, 'El segundo nombre', 3, 120)
+                  );
                 }}
               />
               <FieldError message={errors.segundoNombre} />
             </div>
             <div>
               <label className="input-label">
-                Apellido paterno <span className="text-rose-500">*</span>
+                Apellido paterno (mín. 3 caracteres) <span className="text-rose-500">*</span>
               </label>
               <input
                 className={`input-field ${errors.apellidoPaterno ? 'input-field-error' : ''}`}
                 value={apellidoPaterno}
                 onChange={(e) => {
-                  setApellidoPaterno(e.target.value);
-                  clearField('apellidoPaterno');
+                  const next = e.target.value;
+                  setApellidoPaterno(next);
+                  setFieldValidation(
+                    'apellidoPaterno',
+                    BackendValidators.soloLetrasRequerido(next, 'El apellido paterno', 3, 50)
+                  );
                 }}
               />
               <FieldError message={errors.apellidoPaterno} />
             </div>
             <div>
               <label className="input-label">
-                Apellido materno <span className="text-rose-500">*</span>
+                Apellido materno (mín. 3 caracteres) <span className="text-rose-500">*</span>
               </label>
               <input
                 className={`input-field ${errors.apellidoMaterno ? 'input-field-error' : ''}`}
                 value={apellidoMaterno}
                 onChange={(e) => {
-                  setApellidoMaterno(e.target.value);
-                  clearField('apellidoMaterno');
+                  const next = e.target.value;
+                  setApellidoMaterno(next);
+                  setFieldValidation(
+                    'apellidoMaterno',
+                    BackendValidators.soloLetrasRequerido(next, 'El apellido materno', 3, 50)
+                  );
                 }}
               />
               <FieldError message={errors.apellidoMaterno} />
@@ -529,8 +632,12 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
                 const updateFecha = (newY: string, newM: string, newD: string) => {
                   const limite = diasEnMes(Number(newY), Number(newM));
                   const dAjustado = String(Math.min(Number(newD), limite)).padStart(2, '0');
-                  setFechaNacimiento(`${newY}-${newM}-${dAjustado}`);
-                  clearField('fechaNacimiento');
+                  const nextFecha = `${newY}-${newM}-${dAjustado}`;
+                  setFechaNacimiento(nextFecha);
+                  setFieldValidation(
+                    'fechaNacimiento',
+                    BackendValidators.fechaNacimientoMayorEdad(nextFecha)
+                  );
                 };
                 return (
                   <div className="grid grid-cols-3 gap-2.5">
@@ -629,8 +736,9 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
                 maxLength={10}
                 value={telefonoMovil}
                 onChange={(e) => {
-                  setTelefonoMovil(e.target.value.replace(/\D/g, ''));
-                  clearField('telefonoMovil');
+                  const next = e.target.value.replace(/\D/g, '');
+                  setTelefonoMovil(next);
+                  setFieldValidation('telefonoMovil', BackendValidators.telefono(next));
                 }}
               />
               <FieldError message={errors.telefonoMovil} />
@@ -647,8 +755,12 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
                 maxLength={10}
                 value={telefonoAlternativo}
                 onChange={(e) => {
-                  setTelefonoAlternativo(e.target.value.replace(/\D/g, ''));
-                  clearField('telefonoAlternativo');
+                  const next = e.target.value.replace(/\D/g, '');
+                  setTelefonoAlternativo(next);
+                  setFieldValidation(
+                    'telefonoAlternativo',
+                    BackendValidators.telefono(next, false)
+                  );
                 }}
                 placeholder="10 dígitos"
               />
@@ -663,8 +775,9 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
                 className={`input-field ${errors.correoElectronico ? 'input-field-error' : ''}`}
                 value={correoElectronico}
                 onChange={(e) => {
-                  setCorreoElectronico(e.target.value);
-                  clearField('correoElectronico');
+                  const next = e.target.value;
+                  setCorreoElectronico(next);
+                  setFieldValidation('correoElectronico', BackendValidators.email(next));
                 }}
               />
               <FieldError message={errors.correoElectronico} />
@@ -683,28 +796,38 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
           <div className="grid gap-3.5 sm:grid-cols-2">
             <div>
               <label className="input-label">
-                Ocupación <span className="text-rose-500">*</span>
+                Ocupación / Profesión <span className="text-rose-500">*</span>
               </label>
-              <input
-                className={`input-field ${errors.ocupacion ? 'input-field-error' : ''}`}
+              <CustomSelect
+                ariaLabel="Ocupación o profesión"
                 value={ocupacion}
-                onChange={(e) => {
-                  setOcupacion(e.target.value);
-                  clearField('ocupacion');
+                options={ocupacionOptions}
+                placeholder="Selecciona una ocupación"
+                searchable
+                searchPlaceholder="Buscar ocupación o sector..."
+                leadingIcon={<Briefcase className="h-4 w-4" />}
+                hasError={Boolean(errors.ocupacion)}
+                onChange={(val) => {
+                  setOcupacion(val);
+                  setFieldValidation(
+                    'ocupacion',
+                    BackendValidators.soloLetrasRequerido(val, 'La ocupación', 3, 100)
+                  );
                 }}
               />
               <FieldError message={errors.ocupacion} />
             </div>
             <div>
               <label className="input-label">
-                Empresa <span className="text-rose-500">*</span>
+                Empresa (mín. 3 caracteres) <span className="text-rose-500">*</span>
               </label>
               <input
                 className={`input-field ${errors.empresa ? 'input-field-error' : ''}`}
                 value={empresa}
                 onChange={(e) => {
-                  setEmpresa(e.target.value);
-                  clearField('empresa');
+                  const next = e.target.value;
+                  setEmpresa(next);
+                  setFieldValidation('empresa', BackendValidators.empresa(next));
                 }}
               />
               <FieldError message={errors.empresa} />
@@ -713,26 +836,22 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
               <label className="input-label">
                 Ingreso mensual <span className="text-rose-500">*</span>
               </label>
-              <div className="relative">
-                <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-gp-muted">
-                  $
-                </span>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  className={`input-field pl-7 pr-14 font-mono ${
-                    errors.ingresoMensual ? 'input-field-error' : ''
-                  }`}
-                  value={ingresoMensual}
-                  onChange={(e) => {
-                    setIngresoMensual(e.target.value);
-                    clearField('ingresoMensual');
-                  }}
-                />
-                <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-gp-muted">
-                  MXN
-                </span>
-              </div>
+              <CustomSelect
+                ariaLabel="Ingreso mensual"
+                value={ingresoMensual}
+                options={ingresoOptions}
+                searchable={false}
+                mono
+                leadingIcon={<Banknote className="h-4 w-4" />}
+                hasError={Boolean(errors.ingresoMensual)}
+                onChange={(val) => {
+                  setIngresoMensual(val);
+                  setFieldValidation(
+                    'ingresoMensual',
+                    BackendValidators.montoDecimal(val, 'El ingreso mensual', 0.01)
+                  );
+                }}
+              />
               <FieldError message={errors.ingresoMensual} />
             </div>
           </div>
@@ -740,23 +859,33 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
 
         {/* Section 4: Address */}
         <section className="rounded-2xl border border-slate-200/80 bg-slate-50/40 p-4">
-          <div className="mb-3.5 flex items-center gap-2 border-b border-slate-200/70 pb-2.5">
-            <MapPin className="h-4 w-4 text-gp-secondary" />
-            <h4 className="text-xs font-bold uppercase tracking-wider text-gp-primary">
-              Domicilio Residencial
-            </h4>
+          <div className="mb-3.5 flex items-center justify-between border-b border-slate-200/70 pb-2.5">
+            <div className="flex items-center gap-2">
+              <MapPin className="h-4 w-4 text-gp-secondary" />
+              <h4 className="text-xs font-bold uppercase tracking-wider text-gp-primary">
+                Domicilio Residencial
+              </h4>
+            </div>
+            <span className="inline-flex items-center gap-1 rounded-full bg-slate-200/70 px-2.5 py-0.5 text-[10px] font-semibold text-slate-600">
+              <Lock className="h-3 w-3" /> C.P. {codigoPostal} fijo
+            </span>
           </div>
           <div className="grid gap-3.5 sm:grid-cols-6">
             <div className="sm:col-span-6">
               <label className="input-label">
-                Calle <span className="text-rose-500">*</span>
+                Calle (mín. 3 caracteres, sin &ldquo;#&rdquo;){' '}
+                <span className="text-rose-500">*</span>
               </label>
               <input
                 className={`input-field ${errors.calle ? 'input-field-error' : ''}`}
                 value={calle}
                 onChange={(e) => {
-                  setCalle(e.target.value);
-                  clearField('calle');
+                  const next = e.target.value;
+                  setCalle(next);
+                  setFieldValidation(
+                    'calle',
+                    BackendValidators.calleOColonia(next, 'La calle', 150)
+                  );
                 }}
               />
               <FieldError message={errors.calle} />
@@ -769,8 +898,12 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
                 className={`input-field ${errors.numeroExterior ? 'input-field-error' : ''}`}
                 value={numeroExterior}
                 onChange={(e) => {
-                  setNumeroExterior(e.target.value);
-                  clearField('numeroExterior');
+                  const next = e.target.value;
+                  setNumeroExterior(next);
+                  setFieldValidation(
+                    'numeroExterior',
+                    BackendValidators.numeroDomicilio(next, 'El número exterior', true)
+                  );
                 }}
               />
               <FieldError message={errors.numeroExterior} />
@@ -783,82 +916,92 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
                 className={`input-field ${errors.numeroInterior ? 'input-field-error' : ''}`}
                 value={numeroInterior}
                 onChange={(e) => {
-                  setNumeroInterior(e.target.value);
-                  clearField('numeroInterior');
+                  const next = e.target.value;
+                  setNumeroInterior(next);
+                  setFieldValidation(
+                    'numeroInterior',
+                    BackendValidators.numeroDomicilio(next, 'El número interior', false)
+                  );
                 }}
                 placeholder="Ej. Piso 4 / Depto B"
               />
               <FieldError message={errors.numeroInterior} />
             </div>
             <div className="sm:col-span-3">
-              <label className="input-label">
-                Colonia <span className="text-rose-500">*</span>
+              <label className="input-label flex items-center justify-between">
+                <span>
+                  Colonia (del C.P. {codigoPostal}) <span className="text-rose-500">*</span>
+                </span>
+                {loadingCp && <Loader2 className="h-3.5 w-3.5 animate-spin text-gp-secondary" />}
               </label>
-              <input
-                className={`input-field ${errors.colonia ? 'input-field-error' : ''}`}
+              <CustomSelect
+                ariaLabel="Colonia"
                 value={colonia}
-                onChange={(e) => {
-                  setColonia(e.target.value);
-                  clearField('colonia');
+                options={coloniaOptions}
+                disabled={loadingCp && coloniaOptions.length === 0}
+                placeholder="Selecciona una colonia de tu C.P."
+                searchable={coloniaOptions.length > 6}
+                searchPlaceholder="Buscar colonia de este C.P...."
+                hasError={Boolean(errors.colonia)}
+                onChange={(val) => {
+                  setColonia(val);
+                  setFieldValidation(
+                    'colonia',
+                    BackendValidators.calleOColonia(val, 'La colonia', 100)
+                  );
                 }}
               />
               <FieldError message={errors.colonia} />
             </div>
             <div className="sm:col-span-3">
-              <label className="input-label">
-                Municipio / Alcaldía <span className="text-rose-500">*</span>
+              <label className="input-label flex items-center justify-between">
+                <span>Municipio / Alcaldía</span>
+                <Lock className="h-3 w-3 text-slate-400" />
               </label>
               <input
-                className={`input-field ${errors.municipio ? 'input-field-error' : ''}`}
+                readOnly
+                tabIndex={-1}
+                className="input-field cursor-not-allowed bg-slate-100/90 text-slate-600"
                 value={municipio}
-                onChange={(e) => {
-                  setMunicipio(e.target.value);
-                  clearField('municipio');
-                }}
               />
               <FieldError message={errors.municipio} />
             </div>
             <div className="sm:col-span-3">
-              <label className="input-label">
-                Estado <span className="text-rose-500">*</span>
+              <label className="input-label flex items-center justify-between">
+                <span>Estado</span>
+                <Lock className="h-3 w-3 text-slate-400" />
               </label>
               <input
-                className={`input-field ${errors.estado ? 'input-field-error' : ''}`}
+                readOnly
+                tabIndex={-1}
+                className="input-field cursor-not-allowed bg-slate-100/90 text-slate-600"
                 value={estado}
-                onChange={(e) => {
-                  setEstado(e.target.value);
-                  clearField('estado');
-                }}
               />
               <FieldError message={errors.estado} />
             </div>
             <div className="sm:col-span-1">
-              <label className="input-label">
-                C.P. <span className="text-rose-500">*</span>
+              <label className="input-label flex items-center justify-between">
+                <span>C.P.</span>
+                <Lock className="h-3 w-3 text-slate-400" />
               </label>
               <input
-                className={`input-field font-mono ${errors.codigoPostal ? 'input-field-error' : ''}`}
-                inputMode="numeric"
-                maxLength={5}
+                readOnly
+                tabIndex={-1}
+                className="input-field cursor-not-allowed bg-slate-100/90 font-mono text-slate-600"
                 value={codigoPostal}
-                onChange={(e) => {
-                  setCodigoPostal(e.target.value.replace(/\D/g, ''));
-                  clearField('codigoPostal');
-                }}
               />
               <FieldError message={errors.codigoPostal} />
             </div>
             <div className="sm:col-span-2">
-              <label className="input-label">
-                País <span className="text-rose-500">*</span>
+              <label className="input-label flex items-center justify-between">
+                <span>País</span>
+                <Lock className="h-3 w-3 text-slate-400" />
               </label>
               <input
-                className={`input-field ${errors.pais ? 'input-field-error' : ''}`}
+                readOnly
+                tabIndex={-1}
+                className="input-field cursor-not-allowed bg-slate-100/90 text-slate-600"
                 value={pais}
-                onChange={(e) => {
-                  setPais(e.target.value);
-                  clearField('pais');
-                }}
               />
               <FieldError message={errors.pais} />
             </div>
@@ -887,8 +1030,9 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
                   maxLength={18}
                   value={curp}
                   onChange={(e) => {
-                    setCurp(e.target.value.toUpperCase());
-                    clearField('curp');
+                    const next = e.target.value.toUpperCase();
+                    setCurp(next);
+                    setFieldValidation('curp', BackendValidators.curp(next));
                   }}
                 />
                 <FieldError message={errors.curp} />
@@ -904,37 +1048,14 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
                   maxLength={13}
                   value={rfc}
                   onChange={(e) => {
-                    setRfc(e.target.value.toUpperCase());
-                    clearField('rfc');
+                    const next = e.target.value.toUpperCase();
+                    setRfc(next);
+                    setFieldValidation('rfc', BackendValidators.rfc(next));
                   }}
                 />
                 <FieldError message={errors.rfc} />
               </div>
-              <div>
-                <label className="input-label">
-                  Saldo inicial / referencia <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative">
-                  <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-gp-muted">
-                    $
-                  </span>
-                  <input
-                    className={`input-field pl-7 pr-14 font-mono ${
-                      errors.saldoInicial ? 'input-field-error' : ''
-                    }`}
-                    value={saldoInicial}
-                    onChange={(e) => {
-                      setSaldoInicial(e.target.value);
-                      clearField('saldoInicial');
-                    }}
-                  />
-                  <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-gp-muted">
-                    MXN
-                  </span>
-                </div>
-                <FieldError message={errors.saldoInicial} />
-              </div>
-              <div>
+              <div className="sm:col-span-2">
                 <label className="input-label">
                   Nueva contraseña segura <span className="text-rose-500">*</span>
                 </label>
@@ -945,8 +1066,9 @@ export const ClienteEditModal: React.FC<ClienteEditModalProps> = ({
                     placeholder="Mín. 8 caracteres, mayús., número y símbolo"
                     value={password}
                     onChange={(e) => {
-                      setPassword(e.target.value);
-                      clearField('password');
+                      const next = e.target.value;
+                      setPassword(next);
+                      setFieldValidation('password', BackendValidators.passwordSegura(next));
                     }}
                   />
                   <button

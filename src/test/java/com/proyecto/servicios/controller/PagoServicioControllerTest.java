@@ -31,6 +31,7 @@ import com.proyecto.servicios.exception.ReglaNegocioException;
 import com.proyecto.servicios.exception.SolicitudDuplicadaException;
 import com.proyecto.servicios.model.gestopago.transaccion.PagoEstatusResponse;
 import com.proyecto.servicios.model.gestopago.transaccion.ValidarReferenciaResponse;
+import com.proyecto.servicios.repositorys.cliente.SesionLoginRepository;
 import com.proyecto.servicios.service.ComprobanteEmailService;
 import com.proyecto.servicios.service.PagoServicioService;
 
@@ -43,13 +44,15 @@ class PagoServicioControllerTest {
 
     private static final String BODY_VALIDO = """
             {"numCuenta":"8324433882000000","idServicio":76,"idProducto":205,"monto":150.00,
-             "telefono":"5512345678","referencia":"25720381","2fa":"[0.12,-0.45,0.89,-0.05,0.67]"}
+             "telefono":"5512345678","referencia":"25720381","2fa":"482910"}
             """;
 
     @Mock
     private PagoServicioService pagoServicioService;
     @Mock
     private ComprobanteEmailService comprobanteEmailService;
+    @Mock
+    private SesionLoginRepository sesionLoginRepository;
 
     private MockMvc mockMvc;
 
@@ -58,7 +61,7 @@ class PagoServicioControllerTest {
         LocalValidatorFactoryBean validator = new LocalValidatorFactoryBean();
         validator.afterPropertiesSet();
         mockMvc = MockMvcBuilders
-                .standaloneSetup(new PagoServicioController(pagoServicioService, comprobanteEmailService))
+                .standaloneSetup(new PagoServicioController(pagoServicioService, comprobanteEmailService, sesionLoginRepository))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setValidator(validator)
                 .build();

@@ -25,5 +25,6 @@ public class LoginResponse {
     private String username;
     private String nombreCliente;
     private Boolean biometriaFacialActiva;
+    private Boolean totpActivo;
     private String mensaje;
 }

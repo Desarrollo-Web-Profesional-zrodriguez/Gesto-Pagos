@@ -68,18 +68,18 @@ public class PagoServicioRequest {
     @Schema(description = "Referencia alfanumerica del recibo o servicio a pagar (obligatoria para pago de servicios tipoFront=2; no aplica para recargas/pines tipoFront=1)", example = "25720381")
     private String referencia;
 
-    @NotBlank(message = "El factor de autenticacion (2FA) es obligatorio")
+    @NotBlank(message = "El codigo de Google Authenticator (2FA) es obligatorio")
     @JsonProperty("2fa")
-    @JsonAlias({"2fa", "twoFactor", "codigo2fa", "biometricoFacialEmbedding", "tokenSesion", "password"})
+    @JsonAlias({"2fa", "twoFactor", "codigo2fa", "codigoTotp"})
     @Schema(
-        description = "Factor de autenticacion 2FA del cliente: vector de embedding biometrico facial MediaPipe (ej. '[0.12, -0.45, 0.89, -0.05, 0.67]'), token de sesion activa o contrasena",
-        example = "[0.12, -0.45, 0.89, -0.05, 0.67]"
+        description = "Codigo temporal de 6 digitos generado por Google Authenticator (TOTP RFC 6238) configurado en el perfil del titular",
+        example = "482910"
     )
     private String codigo2fa;
 
     @jakarta.validation.constraints.Email(message = "El formato del correo electronico proporcionado para el comprobante es invalido")
     @JsonProperty("correoElectronico")
     @JsonAlias({"correoElectronico", "correo", "email"})
-    @Schema(description = "Correo electronico opcional para el envio del comprobante (si no se proporciona se usara el registrado en el onboarding del cliente)", example = "cliente@example.com")
+    @Schema(description = "Correo electronico del titular (se resuelve automaticamente a partir de la sesion activa)", example = "cliente@example.com")
     private String correoElectronico;
 }

@@ -1,7 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Banknote,
+  Briefcase,
   Calendar,
   Check,
   CheckCircle2,
@@ -11,7 +13,9 @@ import {
   EyeOff,
   Globe,
   Loader2,
+  Lock,
   MailCheck,
+  MapPin,
   RefreshCw,
   ShieldCheck,
   UserCheck,
@@ -27,6 +31,11 @@ import {
   OtpCodeInput,
   ValidationSummary,
 } from '../../../core/components/UiPrimitives';
+import {
+  buildMoneyCatalogOptions,
+  buildOcupacionCatalogOptions,
+  INGRESO_MENSUAL_PRESETS,
+} from '../../../core/constants/moneyCatalogs';
 import { StrictDecimal } from '../../../core/network/strictDecimal';
 import { useSession } from '../../../core/session/SessionContext';
 import { formatCountdown, formatMxn } from '../../../core/utils/formatters';
@@ -36,6 +45,7 @@ import {
   FieldErrors,
   ValidationResult,
 } from '../../../core/validation/backendValidators';
+import { codigoPostalRepository } from '../../catalogos_sistema/data/codigoPostalRepository';
 import {
   NacionalidadDto,
   nacionalidadRepository,
@@ -108,24 +118,26 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
   const [idNacionalidad, setIdNacionalidad] = useState<string>('');
   const [estadoCivil, setEstadoCivil] = useState('Soltero');
 
-  // Step 1: Contact & Address
+  // Step 1: Contact & Address (CP -> Colonias & Locked Estado/Municipio/País)
   const [correoElectronico, setCorreoElectronico] = useState('');
   const [telefonoMovil, setTelefonoMovil] = useState('');
   const [telefonoAlternativo, setTelefonoAlternativo] = useState('');
+  const [codigoPostal, setCodigoPostal] = useState('');
+  const [coloniasCp, setColoniasCp] = useState<string[]>([]);
+  const [loadingCp, setLoadingCp] = useState(false);
   const [calle, setCalle] = useState('');
   const [numeroExterior, setNumeroExterior] = useState('');
   const [numeroInterior, setNumeroInterior] = useState('');
   const [colonia, setColonia] = useState('');
   const [municipio, setMunicipio] = useState('');
   const [estado, setEstado] = useState('');
-  const [codigoPostal, setCodigoPostal] = useState('');
-  const [pais, setPais] = useState('Mexico');
+  const [pais, setPais] = useState('México');
+  const cpReqCounter = useRef(0);
 
-  // Step 2: Economic & Initial Balance
+  // Step 2: Economic Profile
   const [ocupacion, setOcupacion] = useState('');
   const [empresa, setEmpresa] = useState('');
-  const [ingresoMensual, setIngresoMensual] = useState('25000');
-  const [saldoInicial, setSaldoInicial] = useState('1000');
+  const [ingresoMensual, setIngresoMensual] = useState('25000.00');
 
   // Step 3: Credentials
   const [password, setPassword] = useState('');
@@ -156,16 +168,35 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
     [nacionalidades]
   );
 
-  const clearField = (key: string) => {
-    if (errors[key]) {
-      setErrors((prev) => ({ ...prev, [key]: undefined }));
-    }
-    if (summaryMsg) {
+  const coloniaOptions = useMemo<SelectOption[]>(
+    () =>
+      coloniasCp.map((c) => ({
+        value: c,
+        label: c,
+        badge: codigoPostal ? `C.P. ${codigoPostal}` : undefined,
+      })),
+    [coloniasCp, codigoPostal]
+  );
+
+  const ocupacionOptions = useMemo<SelectOption[]>(
+    () => buildOcupacionCatalogOptions(ocupacion),
+    [ocupacion]
+  );
+
+  const ingresoOptions = useMemo<SelectOption[]>(
+    () => buildMoneyCatalogOptions(INGRESO_MENSUAL_PRESETS, ingresoMensual),
+    [ingresoMensual]
+  );
+
+  const setFieldValidation = (key: string, message: string | null) => {
+    setErrors((prev) => ({ ...prev, [key]: message ?? undefined }));
+    if (!message && summaryMsg) {
       setSummaryMsg(null);
     }
   };
 
   const resetForm = () => {
+    cpReqCounter.current += 1;
     setStep(0);
     setNombre('');
     setSegundoNombre('');
@@ -179,18 +210,19 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
     setCorreoElectronico('');
     setTelefonoMovil('');
     setTelefonoAlternativo('');
+    setCodigoPostal('');
+    setColoniasCp([]);
+    setLoadingCp(false);
     setCalle('');
     setNumeroExterior('');
     setNumeroInterior('');
     setColonia('');
     setMunicipio('');
     setEstado('');
-    setCodigoPostal('');
-    setPais('Mexico');
+    setPais('México');
     setOcupacion('');
     setEmpresa('');
-    setIngresoMensual('25000');
-    setSaldoInicial('1000');
+    setIngresoMensual('25000.00');
     setPassword('');
     setConfirmPassword('');
     setShowPassword(false);
@@ -222,6 +254,74 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
     }
   };
 
+  const handleCodigoPostalChange = async (rawVal: string) => {
+    const clean = rawVal.replace(/\D/g, '').slice(0, 5);
+    setCodigoPostal(clean);
+
+    const cpFormatErr = BackendValidators.codigoPostal(clean);
+    if (cpFormatErr) {
+      cpReqCounter.current += 1;
+      setLoadingCp(false);
+      setColoniasCp([]);
+      setColonia('');
+      setMunicipio('');
+      setEstado('');
+      setPais('México');
+      setErrors((prev) => ({
+        ...prev,
+        codigoPostal: cpFormatErr,
+        colonia: undefined,
+        municipio: undefined,
+        estado: undefined,
+      }));
+      return;
+    }
+
+    const reqId = ++cpReqCounter.current;
+    setLoadingCp(true);
+    setFieldValidation('codigoPostal', null);
+
+    try {
+      const info = await codigoPostalRepository.consultarPorCp(clean);
+      if (reqId !== cpReqCounter.current) return;
+      setColoniasCp(info.colonias);
+      setEstado(info.estado);
+      setMunicipio(info.municipio);
+      setPais(info.pais || 'México');
+      const nextColonia =
+        info.colonias.length === 1
+          ? info.colonias[0]
+          : info.colonias.includes(colonia)
+          ? colonia
+          : '';
+      setColonia(nextColonia);
+      setErrors((prev) => ({
+        ...prev,
+        codigoPostal: undefined,
+        estado: undefined,
+        municipio: undefined,
+        pais: undefined,
+        colonia: nextColonia ? undefined : prev.colonia,
+      }));
+    } catch {
+      if (reqId !== cpReqCounter.current) return;
+      setColoniasCp([]);
+      setColonia('');
+      setMunicipio('');
+      setEstado('');
+      setPais('México');
+      setErrors((prev) => ({
+        ...prev,
+        codigoPostal:
+          'No se encontraron colonias para este código postal. Verifica los 5 dígitos.',
+      }));
+    } finally {
+      if (reqId === cpReqCounter.current) {
+        setLoadingCp(false);
+      }
+    }
+  };
+
   useEffect(() => {
     if (open) {
       resetForm();
@@ -241,28 +341,47 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
   const validateStep = (targetStep: number): ValidationResult => {
     if (targetStep === 0) {
       return collectValidationErrors({
-        nombre: BackendValidators.soloLetrasRequerido(nombre, 'El nombre'),
-        segundoNombre: BackendValidators.soloLetrasOpcional(segundoNombre, 'El segundo nombre'),
+        nombre: BackendValidators.soloLetrasRequerido(nombre, 'El nombre', 3, 50),
+        segundoNombre: BackendValidators.soloLetrasOpcional(
+          segundoNombre,
+          'El segundo nombre',
+          3,
+          120
+        ),
         apellidoPaterno: BackendValidators.soloLetrasRequerido(
           apellidoPaterno,
-          'El apellido paterno'
+          'El apellido paterno',
+          3,
+          50
         ),
         apellidoMaterno: BackendValidators.soloLetrasRequerido(
           apellidoMaterno,
-          'El apellido materno'
+          'El apellido materno',
+          3,
+          50
         ),
         fechaNacimiento: BackendValidators.fechaNacimientoMayorEdad(fechaNacimiento),
         curp: BackendValidators.curp(curp),
         rfc: BackendValidators.rfc(rfc),
-        idNacionalidad:
-          idNacionalidad === '' ? 'Selecciona tu nacionalidad.' : null,
+        idNacionalidad: idNacionalidad === '' ? 'Selecciona tu nacionalidad.' : null,
       });
     }
     if (targetStep === 1) {
+      const cpErr = BackendValidators.codigoPostal(codigoPostal);
+      const coloniaErr = !colonia.trim()
+        ? 'Selecciona una colonia perteneciente a tu código postal.'
+        : coloniasCp.length > 0 && !coloniasCp.includes(colonia)
+        ? 'Selecciona una colonia válida perteneciente al código postal ingresado.'
+        : BackendValidators.calleOColonia(colonia, 'La colonia', 100);
       return collectValidationErrors({
         correoElectronico: BackendValidators.email(correoElectronico),
         telefonoMovil: BackendValidators.telefono(telefonoMovil),
         telefonoAlternativo: BackendValidators.telefono(telefonoAlternativo, false),
+        codigoPostal:
+          cpErr ??
+          (coloniasCp.length === 0
+            ? 'Ingresa un código postal válido de 5 dígitos para cargar sus colonias.'
+            : null),
         calle: BackendValidators.calleOColonia(calle, 'La calle', 150),
         numeroExterior: BackendValidators.numeroDomicilio(
           numeroExterior,
@@ -274,19 +393,19 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
           'El número interior',
           false
         ),
-        colonia: BackendValidators.calleOColonia(colonia, 'La colonia', 100),
-        municipio: BackendValidators.soloLetrasRequerido(municipio, 'El municipio', 2, 100),
-        estado: BackendValidators.soloLetrasRequerido(estado, 'El estado', 2, 100),
-        codigoPostal: BackendValidators.codigoPostal(codigoPostal),
-        pais: BackendValidators.soloLetrasRequerido(pais, 'El país', 2, 50),
+        colonia: coloniaErr,
+        municipio: BackendValidators.ubicacionGeografica(municipio, 'El municipio', 3, 100),
+        estado: BackendValidators.ubicacionGeografica(estado, 'El estado', 3, 100),
+        pais: BackendValidators.ubicacionGeografica(pais, 'El país', 3, 50),
       });
     }
     if (targetStep === 2) {
       return collectValidationErrors({
-        ocupacion: BackendValidators.soloLetrasRequerido(ocupacion, 'La ocupación', 3, 100),
+        ocupacion: !ocupacion.trim()
+          ? 'Selecciona tu ocupación o profesión.'
+          : BackendValidators.soloLetrasRequerido(ocupacion, 'La ocupación', 3, 100),
         empresa: BackendValidators.empresa(empresa),
         ingresoMensual: BackendValidators.montoDecimal(ingresoMensual, 'El ingreso mensual', 0.01),
-        saldoInicial: BackendValidators.montoDecimal(saldoInicial, 'El saldo inicial', 0),
       });
     }
     if (targetStep === 3) {
@@ -337,6 +456,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
 
   const handleNext = () => {
     setApiError(null);
+    if (step === 1 && loadingCp) {
+      setSummaryMsg('Espera un momento mientras se consultan las colonias del código postal.');
+      setSummaryCount(1);
+      return;
+    }
     const res = validateStep(step);
     if (!applyValidationResult(res)) {
       return;
@@ -392,7 +516,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
         ocupacion,
         empresa,
         ingresoMensual: StrictDecimal.parse(ingresoMensual),
-        saldoInicial: StrictDecimal.parse(saldoInicial),
+        saldoInicial: StrictDecimal.parse('0.00'),
         password,
       });
       setCreado(created);
@@ -434,7 +558,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
       subtitle={
         creado
           ? 'Tu correo fue verificado y tu cuenta bancaria a 16 dígitos está activa.'
-          : 'Completa tus datos y confirma tu correo electrónico con un código de seguridad.'
+          : 'Completa tus datos con validación en tiempo real y confirma tu correo electrónico.'
       }
       icon={
         <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-sky-50 text-gp-secondary">
@@ -630,14 +754,18 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label className="input-label">
-                  Nombre <span className="text-rose-500">*</span>
+                  Nombre (mín. 3 caracteres) <span className="text-rose-500">*</span>
                 </label>
                 <input
                   className={`input-field ${errors.nombre ? 'input-field-error' : ''}`}
                   value={nombre}
                   onChange={(e) => {
-                    setNombre(e.target.value);
-                    clearField('nombre');
+                    const next = e.target.value;
+                    setNombre(next);
+                    setFieldValidation(
+                      'nombre',
+                      BackendValidators.soloLetrasRequerido(next, 'El nombre', 3, 50)
+                    );
                   }}
                   placeholder="Juan"
                 />
@@ -645,29 +773,44 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
               </div>
               <div>
                 <label className="input-label">
-                  Segundo nombre <span className="font-normal text-slate-400">(opcional)</span>
+                  Segundo(s) nombre(s){' '}
+                  <span className="font-normal text-slate-400">(opcional)</span>
                 </label>
                 <input
                   className={`input-field ${errors.segundoNombre ? 'input-field-error' : ''}`}
+                  maxLength={120}
                   value={segundoNombre}
                   onChange={(e) => {
-                    setSegundoNombre(e.target.value);
-                    clearField('segundoNombre');
+                    const next = e.target.value;
+                    setSegundoNombre(next);
+                    setFieldValidation(
+                      'segundoNombre',
+                      BackendValidators.soloLetrasOpcional(next, 'El segundo nombre', 3, 120)
+                    );
                   }}
-                  placeholder="Carlos"
+                  placeholder="Ej. Carlos Alberto"
                 />
                 <FieldError message={errors.segundoNombre} />
               </div>
               <div>
                 <label className="input-label">
-                  Apellido paterno <span className="text-rose-500">*</span>
+                  Apellido paterno (mín. 3 caracteres) <span className="text-rose-500">*</span>
                 </label>
                 <input
                   className={`input-field ${errors.apellidoPaterno ? 'input-field-error' : ''}`}
                   value={apellidoPaterno}
                   onChange={(e) => {
-                    setApellidoPaterno(e.target.value);
-                    clearField('apellidoPaterno');
+                    const next = e.target.value;
+                    setApellidoPaterno(next);
+                    setFieldValidation(
+                      'apellidoPaterno',
+                      BackendValidators.soloLetrasRequerido(
+                        next,
+                        'El apellido paterno',
+                        3,
+                        50
+                      )
+                    );
                   }}
                   placeholder="Pérez"
                 />
@@ -675,14 +818,23 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
               </div>
               <div>
                 <label className="input-label">
-                  Apellido materno <span className="text-rose-500">*</span>
+                  Apellido materno (mín. 3 caracteres) <span className="text-rose-500">*</span>
                 </label>
                 <input
                   className={`input-field ${errors.apellidoMaterno ? 'input-field-error' : ''}`}
                   value={apellidoMaterno}
                   onChange={(e) => {
-                    setApellidoMaterno(e.target.value);
-                    clearField('apellidoMaterno');
+                    const next = e.target.value;
+                    setApellidoMaterno(next);
+                    setFieldValidation(
+                      'apellidoMaterno',
+                      BackendValidators.soloLetrasRequerido(
+                        next,
+                        'El apellido materno',
+                        3,
+                        50
+                      )
+                    );
                   }}
                   placeholder="López"
                 />
@@ -711,8 +863,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
                   const updateFecha = (newY: string, newM: string, newD: string) => {
                     const limite = diasEnMes(Number(newY), Number(newM));
                     const dAjustado = String(Math.min(Number(newD), limite)).padStart(2, '0');
-                    setFechaNacimiento(`${newY}-${newM}-${dAjustado}`);
-                    clearField('fechaNacimiento');
+                    const nextFecha = `${newY}-${newM}-${dAjustado}`;
+                    setFechaNacimiento(nextFecha);
+                    setFieldValidation(
+                      'fechaNacimiento',
+                      BackendValidators.fechaNacimientoMayorEdad(nextFecha)
+                    );
                   };
                   return (
                     <div className="grid grid-cols-3 gap-2.5">
@@ -760,8 +916,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
                   maxLength={18}
                   value={curp}
                   onChange={(e) => {
-                    setCurp(e.target.value.toUpperCase());
-                    clearField('curp');
+                    const next = e.target.value.toUpperCase();
+                    setCurp(next);
+                    setFieldValidation('curp', BackendValidators.curp(next));
                   }}
                   placeholder="PELJ950520HDFRRN09"
                 />
@@ -778,8 +935,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
                   maxLength={13}
                   value={rfc}
                   onChange={(e) => {
-                    setRfc(e.target.value.toUpperCase());
-                    clearField('rfc');
+                    const next = e.target.value.toUpperCase();
+                    setRfc(next);
+                    setFieldValidation('rfc', BackendValidators.rfc(next));
                   }}
                   placeholder="PELJ9505201A0"
                 />
@@ -837,7 +995,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
                   hasError={Boolean(errors.idNacionalidad)}
                   onChange={(val) => {
                     setIdNacionalidad(val);
-                    clearField('idNacionalidad');
+                    setFieldValidation(
+                      'idNacionalidad',
+                      val === '' ? 'Selecciona tu nacionalidad.' : null
+                    );
                   }}
                 />
                 <FieldError message={errors.idNacionalidad} />
@@ -858,8 +1019,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
                   className={`input-field ${errors.correoElectronico ? 'input-field-error' : ''}`}
                   value={correoElectronico}
                   onChange={(e) => {
-                    setCorreoElectronico(e.target.value);
-                    clearField('correoElectronico');
+                    const next = e.target.value;
+                    setCorreoElectronico(next);
+                    setFieldValidation('correoElectronico', BackendValidators.email(next));
                   }}
                   placeholder="usuario@dominio.com"
                 />
@@ -877,8 +1039,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
                   maxLength={10}
                   value={telefonoMovil}
                   onChange={(e) => {
-                    setTelefonoMovil(e.target.value.replace(/\D/g, ''));
-                    clearField('telefonoMovil');
+                    const next = e.target.value.replace(/\D/g, '');
+                    setTelefonoMovil(next);
+                    setFieldValidation('telefonoMovil', BackendValidators.telefono(next));
                   }}
                   placeholder="5512345678"
                 />
@@ -896,28 +1059,105 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
                   maxLength={10}
                   value={telefonoAlternativo}
                   onChange={(e) => {
-                    setTelefonoAlternativo(e.target.value.replace(/\D/g, ''));
-                    clearField('telefonoAlternativo');
+                    const next = e.target.value.replace(/\D/g, '');
+                    setTelefonoAlternativo(next);
+                    setFieldValidation(
+                      'telefonoAlternativo',
+                      BackendValidators.telefono(next, false)
+                    );
                   }}
                   placeholder="5587654321"
                 />
                 <FieldError message={errors.telefonoAlternativo} />
               </div>
+
+              <div className="sm:col-span-2 border-t border-slate-100 pt-2">
+                <p className="text-xs font-bold uppercase tracking-wider text-gp-muted">
+                  Domicilio por Código Postal
+                </p>
+              </div>
+
+              <div>
+                <label className="input-label">
+                  Código postal (5 dígitos) <span className="text-rose-500">*</span>
+                </label>
+                <div className="relative">
+                  <input
+                    className={`input-field pr-9 font-mono ${
+                      errors.codigoPostal ? 'input-field-error' : ''
+                    }`}
+                    inputMode="numeric"
+                    maxLength={5}
+                    value={codigoPostal}
+                    onChange={(e) => void handleCodigoPostalChange(e.target.value)}
+                    placeholder="03100"
+                  />
+                  {loadingCp && (
+                    <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-gp-secondary" />
+                  )}
+                </div>
+                <FieldError message={errors.codigoPostal} />
+                {!errors.codigoPostal && coloniasCp.length > 0 && (
+                  <p className="mt-1 text-[11px] font-medium text-emerald-700">
+                    {coloniasCp.length}{' '}
+                    {coloniasCp.length === 1 ? 'colonia disponible' : 'colonias disponibles'} para
+                    este C.P.
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="input-label">
+                  Colonia (según C.P.) <span className="text-rose-500">*</span>
+                </label>
+                <CustomSelect
+                  ariaLabel="Colonia"
+                  value={colonia}
+                  options={coloniaOptions}
+                  disabled={loadingCp || coloniasCp.length === 0}
+                  placeholder={
+                    loadingCp
+                      ? 'Consultando colonias...'
+                      : coloniasCp.length > 0
+                      ? 'Selecciona tu colonia'
+                      : 'Ingresa primero tu código postal'
+                  }
+                  searchable={coloniasCp.length > 6}
+                  searchPlaceholder="Buscar colonia de este C.P...."
+                  leadingIcon={<MapPin className="h-4 w-4" />}
+                  hasError={Boolean(errors.colonia)}
+                  onChange={(val) => {
+                    setColonia(val);
+                    setFieldValidation(
+                      'colonia',
+                      BackendValidators.calleOColonia(val, 'La colonia', 100)
+                    );
+                  }}
+                />
+                <FieldError message={errors.colonia} />
+              </div>
+
               <div className="sm:col-span-2">
                 <label className="input-label">
-                  Calle (sin carácter &ldquo;#&rdquo;) <span className="text-rose-500">*</span>
+                  Calle (mín. 3 caracteres, sin &ldquo;#&rdquo;){' '}
+                  <span className="text-rose-500">*</span>
                 </label>
                 <input
                   className={`input-field ${errors.calle ? 'input-field-error' : ''}`}
                   value={calle}
                   onChange={(e) => {
-                    setCalle(e.target.value);
-                    clearField('calle');
+                    const next = e.target.value;
+                    setCalle(next);
+                    setFieldValidation(
+                      'calle',
+                      BackendValidators.calleOColonia(next, 'La calle', 150)
+                    );
                   }}
                   placeholder="Av. Insurgentes Sur"
                 />
                 <FieldError message={errors.calle} />
               </div>
+
               <div>
                 <label className="input-label">
                   Número exterior (sin &ldquo;#&rdquo;) <span className="text-rose-500">*</span>
@@ -926,8 +1166,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
                   className={`input-field ${errors.numeroExterior ? 'input-field-error' : ''}`}
                   value={numeroExterior}
                   onChange={(e) => {
-                    setNumeroExterior(e.target.value);
-                    clearField('numeroExterior');
+                    const next = e.target.value;
+                    setNumeroExterior(next);
+                    setFieldValidation(
+                      'numeroExterior',
+                      BackendValidators.numeroDomicilio(next, 'El número exterior', true)
+                    );
                   }}
                   placeholder="1602"
                 />
@@ -941,89 +1185,63 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
                   className={`input-field ${errors.numeroInterior ? 'input-field-error' : ''}`}
                   value={numeroInterior}
                   onChange={(e) => {
-                    setNumeroInterior(e.target.value);
-                    clearField('numeroInterior');
+                    const next = e.target.value;
+                    setNumeroInterior(next);
+                    setFieldValidation(
+                      'numeroInterior',
+                      BackendValidators.numeroDomicilio(next, 'El número interior', false)
+                    );
                   }}
                   placeholder="Piso 4"
                 />
                 <FieldError message={errors.numeroInterior} />
               </div>
+
               <div>
-                <label className="input-label">
-                  Colonia <span className="text-rose-500">*</span>
+                <label className="input-label flex items-center justify-between">
+                  <span>Municipio / Alcaldía</span>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-400">
+                    <Lock className="h-3 w-3" /> Por C.P.
+                  </span>
                 </label>
                 <input
-                  className={`input-field ${errors.colonia ? 'input-field-error' : ''}`}
-                  value={colonia}
-                  onChange={(e) => {
-                    setColonia(e.target.value);
-                    clearField('colonia');
-                  }}
-                  placeholder="Del Valle"
-                />
-                <FieldError message={errors.colonia} />
-              </div>
-              <div>
-                <label className="input-label">
-                  Municipio / Alcaldía <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  className={`input-field ${errors.municipio ? 'input-field-error' : ''}`}
+                  readOnly
+                  tabIndex={-1}
+                  className="input-field cursor-not-allowed bg-slate-100/90 text-slate-600"
                   value={municipio}
-                  onChange={(e) => {
-                    setMunicipio(e.target.value);
-                    clearField('municipio');
-                  }}
-                  placeholder="Benito Juárez"
+                  placeholder="Se completa con tu C.P."
                 />
                 <FieldError message={errors.municipio} />
               </div>
               <div>
-                <label className="input-label">
-                  Estado <span className="text-rose-500">*</span>
+                <label className="input-label flex items-center justify-between">
+                  <span>Estado</span>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-400">
+                    <Lock className="h-3 w-3" /> Por C.P.
+                  </span>
                 </label>
                 <input
-                  className={`input-field ${errors.estado ? 'input-field-error' : ''}`}
+                  readOnly
+                  tabIndex={-1}
+                  className="input-field cursor-not-allowed bg-slate-100/90 text-slate-600"
                   value={estado}
-                  onChange={(e) => {
-                    setEstado(e.target.value);
-                    clearField('estado');
-                  }}
-                  placeholder="Ciudad de México"
+                  placeholder="Se completa con tu C.P."
                 />
                 <FieldError message={errors.estado} />
               </div>
-              <div>
-                <label className="input-label">
-                  Código postal (5 dígitos) <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  className={`input-field font-mono ${
-                    errors.codigoPostal ? 'input-field-error' : ''
-                  }`}
-                  inputMode="numeric"
-                  maxLength={5}
-                  value={codigoPostal}
-                  onChange={(e) => {
-                    setCodigoPostal(e.target.value.replace(/\D/g, ''));
-                    clearField('codigoPostal');
-                  }}
-                  placeholder="03940"
-                />
-                <FieldError message={errors.codigoPostal} />
-              </div>
+
               <div className="sm:col-span-2">
-                <label className="input-label">
-                  País <span className="text-rose-500">*</span>
+                <label className="input-label flex items-center justify-between">
+                  <span>País</span>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-400">
+                    <Lock className="h-3 w-3" /> Por C.P.
+                  </span>
                 </label>
                 <input
-                  className={`input-field ${errors.pais ? 'input-field-error' : ''}`}
+                  readOnly
+                  tabIndex={-1}
+                  className="input-field cursor-not-allowed bg-slate-100/90 text-slate-600"
                   value={pais}
-                  onChange={(e) => {
-                    setPais(e.target.value);
-                    clearField('pais');
-                  }}
-                  placeholder="Mexico"
                 />
                 <FieldError message={errors.pais} />
               </div>
@@ -1037,85 +1255,63 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
                 <label className="input-label">
                   Ocupación / Profesión <span className="text-rose-500">*</span>
                 </label>
-                <input
-                  className={`input-field ${errors.ocupacion ? 'input-field-error' : ''}`}
+                <CustomSelect
+                  ariaLabel="Ocupación o profesión"
                   value={ocupacion}
-                  onChange={(e) => {
-                    setOcupacion(e.target.value);
-                    clearField('ocupacion');
+                  options={ocupacionOptions}
+                  placeholder="Selecciona tu ocupación"
+                  searchable
+                  searchPlaceholder="Buscar ocupación o sector..."
+                  leadingIcon={<Briefcase className="h-4 w-4" />}
+                  hasError={Boolean(errors.ocupacion)}
+                  onChange={(val) => {
+                    setOcupacion(val);
+                    setFieldValidation(
+                      'ocupacion',
+                      BackendValidators.soloLetrasRequerido(val, 'La ocupación', 3, 100)
+                    );
                   }}
-                  placeholder="Ingeniero de Software"
                 />
                 <FieldError message={errors.ocupacion} />
               </div>
               <div>
                 <label className="input-label">
-                  Empresa o centro de trabajo <span className="text-rose-500">*</span>
+                  Empresa o centro de trabajo (mín. 3 caracteres){' '}
+                  <span className="text-rose-500">*</span>
                 </label>
                 <input
                   className={`input-field ${errors.empresa ? 'input-field-error' : ''}`}
                   value={empresa}
                   onChange={(e) => {
-                    setEmpresa(e.target.value);
-                    clearField('empresa');
+                    const next = e.target.value;
+                    setEmpresa(next);
+                    setFieldValidation('empresa', BackendValidators.empresa(next));
                   }}
                   placeholder="Tech Solutions"
                 />
                 <FieldError message={errors.empresa} />
               </div>
-              <div>
+              <div className="sm:col-span-2">
                 <label className="input-label">
                   Ingreso mensual estimado <span className="text-rose-500">*</span>
                 </label>
-                <div className="relative">
-                  <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-gp-muted">
-                    $
-                  </span>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    className={`input-field pl-7 pr-14 font-mono ${
-                      errors.ingresoMensual ? 'input-field-error' : ''
-                    }`}
-                    value={ingresoMensual}
-                    onChange={(e) => {
-                      setIngresoMensual(e.target.value);
-                      clearField('ingresoMensual');
-                    }}
-                    placeholder="25000.00"
-                  />
-                  <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-gp-muted">
-                    MXN
-                  </span>
-                </div>
+                <CustomSelect
+                  ariaLabel="Ingreso mensual estimado"
+                  value={ingresoMensual}
+                  options={ingresoOptions}
+                  searchable={false}
+                  mono
+                  leadingIcon={<Banknote className="h-4 w-4" />}
+                  hasError={Boolean(errors.ingresoMensual)}
+                  onChange={(val) => {
+                    setIngresoMensual(val);
+                    setFieldValidation(
+                      'ingresoMensual',
+                      BackendValidators.montoDecimal(val, 'El ingreso mensual', 0.01)
+                    );
+                  }}
+                />
                 <FieldError message={errors.ingresoMensual} />
-              </div>
-              <div>
-                <label className="input-label">
-                  Saldo inicial de apertura <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative">
-                  <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-bold text-gp-muted">
-                    $
-                  </span>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    className={`input-field pl-7 pr-14 font-mono ${
-                      errors.saldoInicial ? 'input-field-error' : ''
-                    }`}
-                    value={saldoInicial}
-                    onChange={(e) => {
-                      setSaldoInicial(e.target.value);
-                      clearField('saldoInicial');
-                    }}
-                    placeholder="1000.00"
-                  />
-                  <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-gp-muted">
-                    MXN
-                  </span>
-                </div>
-                <FieldError message={errors.saldoInicial} />
               </div>
             </div>
           )}
@@ -1135,8 +1331,16 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
                       className={`input-field pr-10 ${errors.password ? 'input-field-error' : ''}`}
                       value={password}
                       onChange={(e) => {
-                        setPassword(e.target.value);
-                        clearField('password');
+                        const next = e.target.value;
+                        setPassword(next);
+                        setErrors((prev) => ({
+                          ...prev,
+                          password: BackendValidators.passwordSegura(next) ?? undefined,
+                          confirmPassword: confirmPassword
+                            ? BackendValidators.confirmacionPassword(next, confirmPassword) ??
+                              undefined
+                            : prev.confirmPassword,
+                        }));
                       }}
                       placeholder="Crea tu contraseña"
                     />
@@ -1165,8 +1369,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
                       }`}
                       value={confirmPassword}
                       onChange={(e) => {
-                        setConfirmPassword(e.target.value);
-                        clearField('confirmPassword');
+                        const next = e.target.value;
+                        setConfirmPassword(next);
+                        setFieldValidation(
+                          'confirmPassword',
+                          BackendValidators.confirmacionPassword(password, next)
+                        );
                       }}
                       placeholder="Repite tu contraseña"
                     />
@@ -1318,7 +1526,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ open, onClose 
                   hasError={Boolean(errors.codigoOtp)}
                   onChange={(val) => {
                     setCodigoOtp(val);
-                    clearField('codigoOtp');
+                    setFieldValidation('codigoOtp', BackendValidators.codigoOtp(val));
                   }}
                 />
                 <FieldError message={errors.codigoOtp} />

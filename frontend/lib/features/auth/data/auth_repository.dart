@@ -14,6 +14,7 @@ class LoginResponseDto {
     required this.username,
     required this.nombreCliente,
     this.biometriaFacialActiva = false,
+    this.totpActivo = false,
     this.mensaje,
   });
 
@@ -28,9 +29,15 @@ class LoginResponseDto {
   final String username;
   final String nombreCliente;
   final bool biometriaFacialActiva;
+  final bool totpActivo;
   final String? mensaje;
 
-  LoginResponseDto copyWith({bool? biometriaFacialActiva}) => LoginResponseDto(
+  LoginResponseDto copyWith({
+    String? username,
+    bool? biometriaFacialActiva,
+    bool? totpActivo,
+  }) =>
+      LoginResponseDto(
         tokenSesion: tokenSesion,
         activa: activa,
         tipoToken: tipoToken,
@@ -39,10 +46,11 @@ class LoginResponseDto {
         minutosInactividadMaximos: minutosInactividadMaximos,
         idUsuario: idUsuario,
         idCliente: idCliente,
-        username: username,
+        username: username ?? this.username,
         nombreCliente: nombreCliente,
         biometriaFacialActiva:
             biometriaFacialActiva ?? this.biometriaFacialActiva,
+        totpActivo: totpActivo ?? this.totpActivo,
         mensaje: mensaje,
       );
 
@@ -60,7 +68,46 @@ class LoginResponseDto {
         username: json['username']?.toString() ?? '',
         nombreCliente: json['nombreCliente']?.toString() ?? '',
         biometriaFacialActiva: json['biometriaFacialActiva'] == true,
+        totpActivo: json['totpActivo'] == true,
         mensaje: json['mensaje']?.toString(),
+      );
+}
+
+class TotpConfigResultDto {
+  const TotpConfigResultDto({
+    required this.totpActivo,
+    this.issuer,
+    this.cuenta,
+    this.secret,
+    this.secretFormateado,
+    this.otpauthUri,
+    this.qrDataUri,
+    this.fechaActivacion,
+    required this.mensaje,
+  });
+
+  final bool totpActivo;
+  final String? issuer;
+  final String? cuenta;
+  final String? secret;
+  final String? secretFormateado;
+  final String? otpauthUri;
+  final String? qrDataUri;
+  final String? fechaActivacion;
+  final String mensaje;
+
+  factory TotpConfigResultDto.fromJson(Map<String, dynamic> json) =>
+      TotpConfigResultDto(
+        totpActivo: json['totpActivo'] == true,
+        issuer: json['issuer']?.toString(),
+        cuenta: json['cuenta']?.toString(),
+        secret: json['secret']?.toString(),
+        secretFormateado: json['secretFormateado']?.toString(),
+        otpauthUri: json['otpauthUri']?.toString(),
+        qrDataUri: json['qrDataUri']?.toString(),
+        fechaActivacion: json['fechaActivacion']?.toString(),
+        mensaje: json['mensaje']?.toString() ??
+            'Configuración de Google Authenticator actualizada.',
       );
 }
 
@@ -78,6 +125,28 @@ class BiometriaConfigResultDto {
         biometriaFacialActiva: json['biometriaFacialActiva'] == true,
         mensaje: json['mensaje']?.toString() ??
             'Configuración de reconocimiento facial actualizada.',
+      );
+}
+
+class ValidarSesionDetalleDto {
+  const ValidarSesionDetalleDto({
+    required this.valida,
+    this.username,
+    this.curp,
+    this.mensaje,
+  });
+
+  final bool valida;
+  final String? username;
+  final String? curp;
+  final String? mensaje;
+
+  factory ValidarSesionDetalleDto.fromJson(Map<String, dynamic> json) =>
+      ValidarSesionDetalleDto(
+        valida: json['valida'] == true,
+        username: json['username']?.toString(),
+        curp: json['curp']?.toString(),
+        mensaje: json['mensaje']?.toString(),
       );
 }
 
@@ -103,14 +172,21 @@ class AuthRepository {
   }
 
   Future<bool> validarSesion(String token) async {
+    final detalle = await validarSesionDetalle(token);
+    return detalle.valida;
+  }
+
+  Future<ValidarSesionDetalleDto> validarSesionDetalle(String token) async {
     final res = await _api.get(
       '/auth/validar-sesion',
       headers: {'Authorization': 'Bearer $token'},
     );
     if (res.data is Map<String, dynamic>) {
-      return (res.data as Map<String, dynamic>)['valida'] == true;
+      return ValidarSesionDetalleDto.fromJson(
+        res.data as Map<String, dynamic>,
+      );
     }
-    return true;
+    return const ValidarSesionDetalleDto(valida: true);
   }
 
   Future<BiometriaConfigResultDto> configurarBiometriaFacial({
@@ -150,6 +226,55 @@ class AuthRepository {
       '/auth/logout',
       headers: {'Authorization': 'Bearer $token'},
     );
+  }
+
+  Future<TotpConfigResultDto> consultarEstadoTotp(String token) async {
+    final res = await _api.get(
+      '/auth/2fa/totp/estado',
+      headers: {'Authorization': 'Bearer $token'},
+    );
+    return TotpConfigResultDto.fromJson(res.data as Map<String, dynamic>);
+  }
+
+  Future<TotpConfigResultDto> generarTotp({
+    required String token,
+    required String passwordActual,
+  }) async {
+    final res = await _api.post(
+      '/auth/2fa/totp/generar',
+      headers: {'Authorization': 'Bearer $token'},
+      body: {'passwordActual': passwordActual},
+    );
+    return TotpConfigResultDto.fromJson(res.data as Map<String, dynamic>);
+  }
+
+  Future<TotpConfigResultDto> activarTotp({
+    required String token,
+    required String codigoTotp,
+  }) async {
+    final res = await _api.post(
+      '/auth/2fa/totp/activar',
+      headers: {'Authorization': 'Bearer $token'},
+      body: {'codigoTotp': codigoTotp.replaceAll(RegExp(r'\D'), '')},
+    );
+    return TotpConfigResultDto.fromJson(res.data as Map<String, dynamic>);
+  }
+
+  Future<TotpConfigResultDto> desactivarTotp({
+    required String token,
+    required String passwordActual,
+    String? codigoTotp,
+  }) async {
+    final cleanCode = codigoTotp?.replaceAll(RegExp(r'\D'), '') ?? '';
+    final res = await _api.post(
+      '/auth/2fa/totp/desactivar',
+      headers: {'Authorization': 'Bearer $token'},
+      body: {
+        'passwordActual': passwordActual,
+        if (cleanCode.isNotEmpty) 'codigoTotp': cleanCode,
+      },
+    );
+    return TotpConfigResultDto.fromJson(res.data as Map<String, dynamic>);
   }
 }
 

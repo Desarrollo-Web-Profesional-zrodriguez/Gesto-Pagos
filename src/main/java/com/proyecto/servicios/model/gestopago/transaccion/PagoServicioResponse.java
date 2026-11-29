@@ -18,7 +18,10 @@ import lombok.NoArgsConstructor;
 @Schema(description = "Respuesta de pago de servicio o recarga procesada con GestoPago (sendTx)")
 public class PagoServicioResponse {
 
-    @Schema(description = "Codigo de resultado de GestoPago ('01' indica Pago Exitoso)", example = "01")
+    @Schema(description = "Indica si el pago fue autorizado ('true') o rechazado ('false')", example = "true")
+    private Boolean exitoso;
+
+    @Schema(description = "Codigo de resultado de GestoPago ('01' indica Pago Exitoso, '-1' No Autorizado)", example = "01")
     private String codigo;
 
     @Schema(description = "Mensaje descriptivo de la transaccion", example = "Pago Exitoso")

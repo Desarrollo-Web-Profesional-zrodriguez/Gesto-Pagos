@@ -36,6 +36,9 @@ class SessionState {
   bool get tieneBiometriaFacial =>
       (cliente?.biometriaFacialActiva ?? false) ||
       (loginResponse?.biometriaFacialActiva ?? false);
+  bool get tieneGoogleAuthenticator =>
+      (cliente?.totpActivo ?? false) ||
+      (loginResponse?.totpActivo ?? false);
 
   SessionState copyWith({
     LoginResponseDto? loginResponse,
@@ -108,9 +111,9 @@ class SessionController extends Notifier<SessionState> {
       state = state.copyWith(isBusy: true, clearExpiredMessage: true);
 
       final authRepo = ref.read(authRepositoryProvider);
-      final isValid = await authRepo.validarSesion(token);
+      final detalle = await authRepo.validarSesionDetalle(token);
       if (_isDisposed) return false;
-      if (!isValid) {
+      if (!detalle.valida) {
         await storage.clearToken();
         if (!_isDisposed) {
           state = state.copyWith(isBusy: false);
@@ -118,26 +121,52 @@ class SessionController extends Notifier<SessionState> {
         return false;
       }
 
-      final username = await storage.readUsername();
+      final storedUsername = await storage.readUsername();
+      final syncedUsername =
+          (detalle.username != null && detalle.username!.trim().isNotEmpty)
+              ? detalle.username!.trim()
+              : (storedUsername?.trim() ?? '');
+      final lookupCandidates = <String>{
+        if (detalle.curp != null && detalle.curp!.trim().isNotEmpty)
+          detalle.curp!.trim(),
+        if (syncedUsername.isNotEmpty) syncedUsername,
+        if (storedUsername != null && storedUsername.trim().isNotEmpty)
+          storedUsername.trim(),
+      };
+
       ClienteDto? cliente;
-      if (username != null && username.isNotEmpty) {
-        try {
-          final clienteRepo = ref.read(clienteRepositoryProvider);
-          cliente = await clienteRepo.consultarPorIdentificador(username);
-        } catch (_) {
-          // Si la carga de perfil falla en red, la sesión sigue válida
+      if (lookupCandidates.isNotEmpty) {
+        final clienteRepo = ref.read(clienteRepositoryProvider);
+        for (final candidate in lookupCandidates) {
+          try {
+            cliente = await clienteRepo.consultarPorIdentificador(candidate);
+            break;
+          } catch (_) {
+            // Intentar con el siguiente identificador disponible; la sesión sigue válida.
+          }
         }
       }
 
       if (_isDisposed) return false;
+
+      final finalUsername =
+          (cliente != null && cliente.correoElectronico.trim().isNotEmpty)
+              ? cliente.correoElectronico.trim()
+              : syncedUsername;
+      if (finalUsername.isNotEmpty && finalUsername != storedUsername) {
+        await storage.saveToken(token, finalUsername);
+      }
 
       final loginResp = LoginResponseDto(
         tokenSesion: token,
         activa: true,
         tipoToken: 'Bearer',
         minutosInactividadMaximos: 5,
-        username: username ?? cliente?.correoElectronico ?? '',
-        nombreCliente: cliente?.nombreCompleto ?? username ?? 'Cliente',
+        username: finalUsername,
+        nombreCliente: cliente?.nombreCompleto ??
+            (finalUsername.isNotEmpty ? finalUsername : 'Cliente'),
+        biometriaFacialActiva: cliente?.biometriaFacialActiva ?? false,
+        totpActivo: cliente?.totpActivo ?? false,
       );
 
       final ttlSeconds = loginResp.minutosInactividadMaximos * 60;
@@ -187,10 +216,23 @@ class SessionController extends Notifier<SessionState> {
         // Si falla la hidratación inicial de perfil, el usuario puede recargar en Home.
       }
 
-      final ttlSeconds = loginResp.minutosInactividadMaximos * 60;
+      var effectiveLoginResp = loginResp;
+      if (cliente != null &&
+          cliente.correoElectronico.trim().isNotEmpty &&
+          cliente.correoElectronico.trim() != loginResp.username) {
+        effectiveLoginResp = loginResp.copyWith(
+          username: cliente.correoElectronico.trim(),
+        );
+        await storage.saveToken(
+          effectiveLoginResp.tokenSesion,
+          effectiveLoginResp.username,
+        );
+      }
+
+      final ttlSeconds = effectiveLoginResp.minutosInactividadMaximos * 60;
       _lastRemoteRenewal = DateTime.now();
       state = SessionState(
-        loginResponse: loginResp,
+        loginResponse: effectiveLoginResp,
         cliente: cliente,
         cuentaActiva: cliente?.cuentaPrincipal,
         secondsRemaining: ttlSeconds,
@@ -228,10 +270,23 @@ class SessionController extends Notifier<SessionState> {
         // Si falla la hidratación inicial de perfil, el usuario puede recargar en Home.
       }
 
-      final ttlSeconds = loginResp.minutosInactividadMaximos * 60;
+      var effectiveLoginResp = loginResp;
+      if (cliente != null &&
+          cliente.correoElectronico.trim().isNotEmpty &&
+          cliente.correoElectronico.trim() != loginResp.username) {
+        effectiveLoginResp = loginResp.copyWith(
+          username: cliente.correoElectronico.trim(),
+        );
+        await storage.saveToken(
+          effectiveLoginResp.tokenSesion,
+          effectiveLoginResp.username,
+        );
+      }
+
+      final ttlSeconds = effectiveLoginResp.minutosInactividadMaximos * 60;
       _lastRemoteRenewal = DateTime.now();
       state = SessionState(
-        loginResponse: loginResp,
+        loginResponse: effectiveLoginResp,
         cliente: cliente,
         cuentaActiva: cliente?.cuentaPrincipal,
         secondsRemaining: ttlSeconds,
@@ -249,12 +304,28 @@ class SessionController extends Notifier<SessionState> {
     if (token == null || token.isEmpty) return;
 
     try {
-      final ok = await ref.read(authRepositoryProvider).validarSesion(token);
-      if (ok) {
+      final detalle =
+          await ref.read(authRepositoryProvider).validarSesionDetalle(token);
+      if (detalle.valida) {
         final ttl =
             (state.loginResponse?.minutosInactividadMaximos ?? 5) * 60;
         _lastRemoteRenewal = DateTime.now();
-        state = state.copyWith(secondsRemaining: ttl);
+        var updatedLogin = state.loginResponse;
+        final remoteUser = detalle.username?.trim() ?? '';
+        if (updatedLogin != null &&
+            remoteUser.isNotEmpty &&
+            remoteUser != updatedLogin.username) {
+          updatedLogin = updatedLogin.copyWith(username: remoteUser);
+          unawaited(
+            ref.read(tokenStorageProvider).saveToken(token, remoteUser),
+          );
+        }
+        state = state.copyWith(
+          loginResponse: updatedLogin,
+          secondsRemaining: ttl,
+        );
+      } else {
+        _handleRemoteExpired();
       }
     } catch (_) {
       _handleRemoteExpired();
@@ -262,11 +333,37 @@ class SessionController extends Notifier<SessionState> {
   }
 
   Future<void> refrescarPerfilYSaldo() async {
-    final username = state.loginResponse?.username ?? state.cliente?.correoElectronico;
-    if (username == null || username.isEmpty) return;
-    final cliente = await ref
-        .read(clienteRepositoryProvider)
-        .consultarPorIdentificador(username);
+    final candidates = <String>{
+      if (state.cliente != null && state.cliente!.curp.trim().isNotEmpty)
+        state.cliente!.curp.trim(),
+      if (state.numeroCuentaPrincipal != null &&
+          state.numeroCuentaPrincipal!.trim().isNotEmpty)
+        state.numeroCuentaPrincipal!.trim(),
+      if (state.cliente != null &&
+          state.cliente!.correoElectronico.trim().isNotEmpty)
+        state.cliente!.correoElectronico.trim(),
+      if (state.loginResponse != null &&
+          state.loginResponse!.username.trim().isNotEmpty)
+        state.loginResponse!.username.trim(),
+    };
+    if (candidates.isEmpty) return;
+
+    final clienteRepo = ref.read(clienteRepositoryProvider);
+    ClienteDto? cliente;
+    Object? lastError;
+    for (final id in candidates) {
+      try {
+        cliente = await clienteRepo.consultarPorIdentificador(id);
+        break;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    if (cliente == null) {
+      if (lastError != null) throw lastError;
+      return;
+    }
+
     CuentaDto? updatedCuentaActiva;
     if (state.cuentaActiva != null) {
       try {
@@ -277,7 +374,24 @@ class SessionController extends Notifier<SessionState> {
         updatedCuentaActiva = cliente.cuentaPrincipal;
       }
     }
+
+    var updatedLogin = state.loginResponse;
+    final syncedEmail = cliente.correoElectronico.trim();
+    final currentToken = state.token;
+    if (updatedLogin != null &&
+        syncedEmail.isNotEmpty &&
+        syncedEmail != updatedLogin.username) {
+      updatedLogin = updatedLogin.copyWith(username: syncedEmail);
+      if (currentToken != null && currentToken.isNotEmpty) {
+        await ref.read(tokenStorageProvider).saveToken(
+              currentToken,
+              syncedEmail,
+            );
+      }
+    }
+
     state = state.copyWith(
+      loginResponse: updatedLogin,
       cliente: cliente,
       cuentaActiva: updatedCuentaActiva ?? cliente.cuentaPrincipal,
     );
@@ -363,6 +477,8 @@ class SessionController extends Notifier<SessionState> {
         empresa: currentCliente.empresa,
         ingresoMensual: currentCliente.ingresoMensual,
         activo: currentCliente.activo,
+        biometriaFacialActiva: currentCliente.biometriaFacialActiva,
+        totpActivo: currentCliente.totpActivo,
         fechaCreacion: currentCliente.fechaCreacion,
         fechaModificacion: currentCliente.fechaModificacion,
         domicilios: currentCliente.domicilios,
@@ -372,7 +488,23 @@ class SessionController extends Notifier<SessionState> {
   }
 
   void actualizarClienteLocal(ClienteDto actualizado) {
-    state = state.copyWith(cliente: actualizado);
+    var updatedLogin = state.loginResponse;
+    final syncedEmail = actualizado.correoElectronico.trim();
+    final currentToken = state.token;
+    if (updatedLogin != null &&
+        syncedEmail.isNotEmpty &&
+        syncedEmail != updatedLogin.username) {
+      updatedLogin = updatedLogin.copyWith(username: syncedEmail);
+      if (currentToken != null && currentToken.isNotEmpty) {
+        unawaited(
+          ref.read(tokenStorageProvider).saveToken(currentToken, syncedEmail),
+        );
+      }
+    }
+    state = state.copyWith(
+      loginResponse: updatedLogin,
+      cliente: actualizado,
+    );
   }
 
   Future<void> logout({String? reason}) async {
@@ -419,6 +551,61 @@ class SessionController extends Notifier<SessionState> {
       loginResponse: state.loginResponse?.copyWith(
         biometriaFacialActiva: res.biometriaFacialActiva,
       ),
+      secondsRemaining: ttl,
+    );
+    return res;
+  }
+
+  Future<TotpConfigResultDto> generarGoogleAuthenticator({
+    required String passwordActual,
+  }) async {
+    final currentToken = state.token;
+    if (currentToken == null || currentToken.isEmpty) {
+      throw StateError('No hay una sesión activa para configurar Google Authenticator.');
+    }
+    return ref.read(authRepositoryProvider).generarTotp(
+          token: currentToken,
+          passwordActual: passwordActual,
+        );
+  }
+
+  Future<TotpConfigResultDto> activarGoogleAuthenticator({
+    required String codigoTotp,
+  }) async {
+    final currentToken = state.token;
+    if (currentToken == null || currentToken.isEmpty) {
+      throw StateError('No hay una sesión activa para activar Google Authenticator.');
+    }
+    final res = await ref.read(authRepositoryProvider).activarTotp(
+          token: currentToken,
+          codigoTotp: codigoTotp,
+        );
+    final ttl = (state.loginResponse?.minutosInactividadMaximos ?? 5) * 60;
+    state = state.copyWith(
+      cliente: state.cliente?.copyWith(totpActivo: res.totpActivo),
+      loginResponse: state.loginResponse?.copyWith(totpActivo: res.totpActivo),
+      secondsRemaining: ttl,
+    );
+    return res;
+  }
+
+  Future<TotpConfigResultDto> desactivarGoogleAuthenticator({
+    required String passwordActual,
+    String? codigoTotp,
+  }) async {
+    final currentToken = state.token;
+    if (currentToken == null || currentToken.isEmpty) {
+      throw StateError('No hay una sesión activa para actualizar tu perfil.');
+    }
+    final res = await ref.read(authRepositoryProvider).desactivarTotp(
+          token: currentToken,
+          passwordActual: passwordActual,
+          codigoTotp: codigoTotp,
+        );
+    final ttl = (state.loginResponse?.minutosInactividadMaximos ?? 5) * 60;
+    state = state.copyWith(
+      cliente: state.cliente?.copyWith(totpActivo: false),
+      loginResponse: state.loginResponse?.copyWith(totpActivo: false),
       secondsRemaining: ttl,
     );
     return res;

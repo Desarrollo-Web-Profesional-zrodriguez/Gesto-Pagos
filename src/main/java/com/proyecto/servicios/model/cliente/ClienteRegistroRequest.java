@@ -37,9 +37,9 @@ public class ClienteRegistroRequest {
     @Schema(description = "Primer nombre (solo texto)", example = "Juan")
     private String nombre;
 
-    @Size(min = 3, max = 50, message = "El segundo nombre debe tener entre 3 y 50 caracteres")
-    @Pattern(regexp = "^$|^[a-zA-ZáéíóúÁÉÍÓÚñÑ\\s]+$", message = "El segundo nombre solo debe contener letras y espacios, sin numeros ni caracteres como '#'")
-    @Schema(description = "Segundo nombre opcional (solo texto)", example = "Carlos")
+    @Size(max = 120, message = "El segundo nombre no debe exceder 120 caracteres")
+    @Pattern(regexp = "^$|^[a-zA-ZáéíóúÁÉÍÓÚñÑ\\s]{3,120}$", message = "El segundo nombre debe tener entre 3 y 120 caracteres y solo contener letras y espacios, sin numeros ni caracteres como '#'")
+    @Schema(description = "Segundo o tercer nombre opcional (solo texto, hasta 120 caracteres)", example = "Carlos Alberto")
     private String segundoNombre;
 
     @NotBlank(message = "El apellido paterno es obligatorio")
@@ -115,7 +115,7 @@ public class ClienteRegistroRequest {
     private String ocupacion;
 
     @NotBlank(message = "La empresa es obligatoria")
-    @Size(min = 2, max = 100, message = "El nombre de la empresa debe tener entre 2 y 100 caracteres")
+    @Size(min = 3, max = 100, message = "El nombre de la empresa debe tener entre 3 y 100 caracteres")
     @Pattern(regexp = "^[^#]+$", message = "El nombre de la empresa no debe contener el caracter '#'")
     @Pattern(regexp = "^[a-zA-Z0-9áéíóúÁÉÍÓÚñÑ\\s.,&-]+$", message = "El nombre de la empresa contiene caracteres no permitidos (sin '#')")
     @Schema(description = "Nombre de la empresa (sin caracter '#')", example = "Tech Solutions")
@@ -128,13 +128,13 @@ public class ClienteRegistroRequest {
     @Schema(description = "Ingreso mensual en numero directo con dos decimales sin comillas (ejemplo: 45000.00)", example = "45000.00")
     private BigDecimal ingresoMensual;
 
-    // --- Saldo Inicial para apertura de cuenta ---
-    @NotNull(message = "El saldo inicial es obligatorio")
+    // --- Saldo Inicial para apertura de cuenta (por defecto 0.00) ---
+    @Builder.Default
     @DecimalMin(value = "0.00", message = "El saldo inicial no puede ser negativo")
-    @ExactamenteDosDecimales(message = "El saldo inicial debe tener exactamente dos decimales (ejemplo: 100.00, no se acepta 100)")
+    @ExactamenteDosDecimales(message = "El saldo inicial debe tener exactamente dos decimales (ejemplo: 0.00)")
     @com.fasterxml.jackson.databind.annotation.JsonDeserialize(using = com.proyecto.servicios.config.StrictTwoDecimalNumberDeserializer.class)
-    @Schema(description = "Saldo inicial asignado en numero directo con dos decimales sin comillas (ejemplo: 2500.00)", example = "2500.00")
-    private BigDecimal saldoInicial;
+    @Schema(description = "Saldo inicial asignado (en registro de usuario siempre inicia en 0.00)", example = "0.00")
+    private BigDecimal saldoInicial = new BigDecimal("0.00");
 
     // --- Credenciales para Login y Biometria ---
     @NotBlank(message = "La contrasena para el acceso es obligatoria")

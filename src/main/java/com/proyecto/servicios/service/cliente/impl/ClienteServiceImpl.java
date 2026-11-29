@@ -342,10 +342,21 @@ public class ClienteServiceImpl implements ClienteService {
             throw new ReglaNegocioException("No esta permitido modificar el RFC del cliente");
         }
 
-        // Validar unicidad de correo si cambió
-        if (!cliente.getCorreoElectronico().equalsIgnoreCase(request.getCorreoElectronico().trim())) {
-            validarUnicidad(null, null, request.getCorreoElectronico(), id);
-            cliente.setCorreoElectronico(request.getCorreoElectronico().trim().toLowerCase());
+        // Validar unicidad de correo si cambió y sincronizar usuario de acceso
+        String nuevoCorreo = request.getCorreoElectronico().trim().toLowerCase();
+        if (!cliente.getCorreoElectronico().equalsIgnoreCase(nuevoCorreo)) {
+            validarUnicidad(null, null, nuevoCorreo, id);
+            cliente.setCorreoElectronico(nuevoCorreo);
+            sincronizarUsernameUsuarioLogin(id, nuevoCorreo);
+        } else {
+            sincronizarUsernameUsuarioLogin(id, cliente.getCorreoElectronico().trim().toLowerCase());
+        }
+
+        if (request.getPassword() != null && !request.getPassword().trim().isEmpty()) {
+            usuarioLoginRepository.findByClienteIdCliente(id).ifPresent(u -> {
+                u.setPasswordHash(PasswordEncryptionUtil.cifrarPassword(request.getPassword()));
+                usuarioLoginRepository.save(u);
+            });
         }
 
         validarMayoriaDeEdad(request.getFechaNacimiento());
@@ -400,7 +411,10 @@ public class ClienteServiceImpl implements ClienteService {
 
     private void actualizarNombresPatch(Cliente cliente, ClientePatchRequest request) {
         if (request.getNombre() != null) cliente.setNombre(request.getNombre().trim());
-        if (request.getSegundoNombre() != null) cliente.setSegundoNombre(request.getSegundoNombre().trim());
+        if (request.getSegundoNombre() != null) {
+            String seg = request.getSegundoNombre().trim();
+            cliente.setSegundoNombre(seg.isEmpty() ? null : seg);
+        }
         if (request.getApellidoPaterno() != null) cliente.setApellidoPaterno(request.getApellidoPaterno().trim());
         if (request.getApellidoMaterno() != null) cliente.setApellidoMaterno(request.getApellidoMaterno().trim());
     }
@@ -420,9 +434,13 @@ public class ClienteServiceImpl implements ClienteService {
     }
 
     private void actualizarContactoYEmpleoPatch(Cliente cliente, ClientePatchRequest request, Long id) {
-        if (request.getCorreoElectronico() != null && !request.getCorreoElectronico().equalsIgnoreCase(cliente.getCorreoElectronico())) {
-            validarUnicidad(null, null, request.getCorreoElectronico(), id);
-            cliente.setCorreoElectronico(request.getCorreoElectronico().trim().toLowerCase());
+        if (request.getCorreoElectronico() != null && !request.getCorreoElectronico().trim().isEmpty()) {
+            String nuevoCorreo = request.getCorreoElectronico().trim().toLowerCase();
+            if (!nuevoCorreo.equalsIgnoreCase(cliente.getCorreoElectronico())) {
+                validarUnicidad(null, null, nuevoCorreo, id);
+                cliente.setCorreoElectronico(nuevoCorreo);
+            }
+            sincronizarUsernameUsuarioLogin(id, nuevoCorreo);
         }
         if (request.getTelefonoMovil() != null) cliente.setTelefonoMovil(request.getTelefonoMovil().trim());
         if (request.getTelefonoAlternativo() != null) cliente.setTelefonoAlternativo(request.getTelefonoAlternativo().trim());
@@ -603,6 +621,17 @@ public class ClienteServiceImpl implements ClienteService {
         opt = clienteRepository.findByCorreoElectronicoIgnoreCase(valor);
         if (opt.isPresent()) return opt.get();
 
+        // 5.1 Fallback por username en usuarios_login (por si el correo del cliente fue editado antes)
+        Optional<UsuarioLogin> optLogin = usuarioLoginRepository.findByUsernameIgnoreCase(valor);
+        if (optLogin.isPresent() && optLogin.get().getCliente() != null) {
+            Cliente cliVinculado = optLogin.get().getCliente();
+            if (cliVinculado.getCorreoElectronico() != null && !cliVinculado.getCorreoElectronico().isBlank()
+                    && !cliVinculado.getCorreoElectronico().equalsIgnoreCase(optLogin.get().getUsername())) {
+                sincronizarUsernameUsuarioLogin(cliVinculado.getIdCliente(), cliVinculado.getCorreoElectronico().trim().toLowerCase());
+            }
+            return cliVinculado;
+        }
+
         // 6. Intentar por coincidencia de nombre o apellidos
         List<Cliente> porNombre = clienteRepository.buscarPorNombreOCoincidencia(valor);
         if (!porNombre.isEmpty()) {
@@ -632,12 +661,32 @@ public class ClienteServiceImpl implements ClienteService {
             throw new RfcDuplicadoException(rfc);
         }
         if (correo != null) {
-            clienteRepository.findByCorreoElectronico(correo.trim().toLowerCase()).ifPresent(c -> {
+            String correoNorm = correo.trim().toLowerCase();
+            clienteRepository.findByCorreoElectronico(correoNorm).ifPresent(c -> {
                 if (idActual == null || !c.getIdCliente().equals(idActual)) {
                     throw new ReglaNegocioException("Ya existe un cliente registrado con el correo: " + correo);
                 }
             });
+            usuarioLoginRepository.findByUsernameIgnoreCase(correoNorm).ifPresent(u -> {
+                Long ownerId = u.getCliente() != null ? u.getCliente().getIdCliente() : null;
+                if (idActual == null || !idActual.equals(ownerId)) {
+                    throw new ReglaNegocioException("Ya existe un usuario registrado con el correo: " + correo);
+                }
+            });
         }
+    }
+
+    private void sincronizarUsernameUsuarioLogin(Long idCliente, String nuevoCorreo) {
+        if (idCliente == null || nuevoCorreo == null || nuevoCorreo.isBlank()) {
+            return;
+        }
+        usuarioLoginRepository.findByClienteIdCliente(idCliente).ifPresent(usuario -> {
+            if (!nuevoCorreo.equalsIgnoreCase(usuario.getUsername())) {
+                usuario.setUsername(nuevoCorreo);
+                usuarioLoginRepository.save(usuario);
+                log.info("[ClienteService]: Sincronizado username de acceso al nuevo correo del cliente ID={}", idCliente);
+            }
+        });
     }
 
     private String generarNumeroCuentaUnico() {
@@ -695,11 +744,18 @@ public class ClienteServiceImpl implements ClienteService {
                     .build();
         }).toList();
 
-        boolean biometriaFacialActiva = c.getIdCliente() != null
-                && usuarioLoginRepository.findByClienteIdCliente(c.getIdCliente())
-                        .map(u -> u.getBiometricoFacialEmbedding() != null
-                                && !u.getBiometricoFacialEmbedding().trim().isEmpty())
-                        .orElse(false);
+        Optional<UsuarioLogin> usuarioOpt = c.getIdCliente() != null
+                ? usuarioLoginRepository.findByClienteIdCliente(c.getIdCliente())
+                : Optional.empty();
+        boolean biometriaFacialActiva = usuarioOpt
+                .map(u -> u.getBiometricoFacialEmbedding() != null
+                        && !u.getBiometricoFacialEmbedding().trim().isEmpty())
+                .orElse(false);
+        boolean totpActivo = usuarioOpt
+                .map(u -> Boolean.TRUE.equals(u.getTotpHabilitado())
+                        && u.getTotpSecret() != null
+                        && !u.getTotpSecret().trim().isEmpty())
+                .orElse(false);
 
         return ClienteResponse.builder()
                 .idCliente(c.getIdCliente())
@@ -724,6 +780,7 @@ public class ClienteServiceImpl implements ClienteService {
                 .ingresoMensual(c.getIngresoMensual())
                 .activo(c.getActivo())
                 .biometriaFacialActiva(biometriaFacialActiva)
+                .totpActivo(totpActivo)
                 .fechaCreacion(c.getFechaCreacion())
                 .fechaModificacion(c.getFechaModificacion())
                 .domicilios(domDtos)
